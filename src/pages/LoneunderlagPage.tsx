@@ -66,7 +66,7 @@ function DayDetail({ userId, period, onClose }: { userId: string; period: Payrol
       {!live.hasTerms && <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">Schema och regler saknas för personen. Ställ in dem under Inställningar → Lön.</p>}
       <div className="overflow-x-auto">
         <table className="w-full text-xs">
-          <thead><tr className="border-b border-border text-left text-slate-500"><th className="py-1.5">Datum</th><th>Dagtyp</th><th className="text-right">Schema</th><th className="text-right">Arbetat</th><th className="text-right">Rast</th><th className="text-right">Ordinarie</th><th className="text-right">Övertid</th><th className="text-right">Frånvaro</th><th>Anm.</th></tr></thead>
+          <thead><tr className="border-b border-border text-left text-slate-500"><th className="py-1.5">Datum</th><th>Dagtyp</th><th className="text-right">Schema</th><th className="text-right">Arbetat</th><th className="text-right">Rast</th><th className="text-right">Ordinarie</th><th className="text-right">OB</th><th className="text-right">Övertid</th><th className="text-right">Frånvaro</th><th>Anm.</th></tr></thead>
           <tbody>
             {days.filter((d) => d.workedMinutes || d.scheduledMinutes || sum(d.absence) || d.notes.length).map((d) => (
               <tr key={d.date} className="border-b border-border align-top">
@@ -76,6 +76,7 @@ function DayDetail({ userId, period, onClose }: { userId: string; period: Payrol
                 <td className="text-right">{hm(d.workedMinutes)}</td>
                 <td className="text-right">{hm(d.breakMinutes)}</td>
                 <td className="text-right">{hm(d.ordinaryMinutes)}</td>
+                <td className="text-right">{d.obMinutes ? hm(d.obMinutes) : "–"}</td>
                 <td className="text-right">{Object.entries(d.overtime).filter(([, m]) => m).map(([k, m]) => `${labels.get(k) ?? k} ${hm(m)}`).join(", ") || "–"}</td>
                 <td className="text-right">{Object.entries(d.absence).filter(([, m]) => m).map(([k, m]) => `${labels.get(k) ?? k} ${hm(m)}`).join(", ") || "–"}</td>
                 <td className="text-slate-500">{d.notes.join(" ")}</td>

@@ -5,6 +5,7 @@ import type { OvertimeRuleSetRow } from "../../types";
 
 interface TotalsShape {
   ordinaryMinutes?: number;
+  obMinutes?: number;
   overtime?: Record<string, number>;
   absence?: Record<string, number>;
 }
@@ -48,6 +49,7 @@ export function buildExportLines(args: BuildLinesArgs): { lines: ExportLine[]; w
     for (const statement of args.statements) {
       const totals = (statement.totals ?? {}) as TotalsShape;
       add(statement.user_id, "ordinary", totals.ordinaryMinutes ?? 0, "period", statement.status, null);
+      add(statement.user_id, "ob", totals.obMinutes ?? 0, "period", statement.status, null);
       for (const [key, minutes] of Object.entries(totals.overtime ?? {})) add(statement.user_id, key, minutes, "period", statement.status, null);
       for (const [key, minutes] of Object.entries(totals.absence ?? {})) add(statement.user_id, key, minutes, "period", statement.status, null);
     }

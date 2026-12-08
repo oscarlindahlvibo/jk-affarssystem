@@ -13,6 +13,8 @@ export function normalizeRules(config: Record<string, unknown> | null | undefine
         .map((tier): OvertimeTier => ({ key: String(tier.key), label: String(tier.label ?? tier.key), upToMinutes: tier.upToMinutes === null || tier.upToMinutes === undefined ? null : Number(tier.upToMinutes) }))
     : base.tiers;
   const autoBreak = (config.autoBreak ?? {}) as Record<string, unknown>;
+  const ob = (config.ob ?? {}) as Record<string, unknown>;
+  const hhmm = (value: unknown, fallback: string) => (typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : fallback);
   return {
     version: 1,
     dayBucketing: config.dayBucketing === "split_midnight" ? "split_midnight" : "start_day",
@@ -28,6 +30,8 @@ export function normalizeRules(config: Record<string, unknown> | null | undefine
       deductMinutes: Number(autoBreak.deductMinutes ?? base.autoBreak.deductMinutes),
       onlyIfNoBreakRegistered: autoBreak.onlyIfNoBreakRegistered === undefined ? true : Boolean(autoBreak.onlyIfNoBreakRegistered),
     },
+    // OB är på som standard (17:00–07:00) när mallen saknar inställning.
+    ob: { enabled: ob.enabled === undefined ? base.ob.enabled : Boolean(ob.enabled), from: hhmm(ob.from, base.ob.from), to: hhmm(ob.to, base.ob.to) },
   };
 }
 
@@ -50,6 +54,7 @@ export function validateRules(rules: OvertimeRuleConfig): string[] {
     }
   });
   if (rules.weeklyOrdinaryLimitMinutes !== null && !(rules.weeklyOrdinaryLimitMinutes > 0)) errors.push("Veckogränsen måste vara större än 0.");
+  if (rules.ob.enabled && rules.ob.from === rules.ob.to) errors.push("OB-fönstret måste ha olika start- och sluttid.");
   if (rules.autoBreak.enabled && !(rules.autoBreak.afterMinutes > 0 && rules.autoBreak.deductMinutes > 0)) errors.push("Automatiskt rastavdrag kräver gräns och avdrag större än 0.");
   return errors;
 }
@@ -127,7 +132,7 @@ function addDays(date: string, days: number) {
 
 // Alla interna tidstyper som kan förekomma i underlaget, för lönekodsmappning.
 export function internalTimeTypes(ruleSets: OvertimeRuleSetRow[], extra: string[] = []): { key: string; label: string }[] {
-  const map = new Map<string, string>([["ordinary", "Ordinarie arbetstid"]]);
+  const map = new Map<string, string>([["ordinary", "Ordinarie arbetstid"], ["ob", "OB-tillägg"]]);
   for (const set of ruleSets) {
     const rules = normalizeRules(set.config);
     for (const tier of rules.tiers) map.set(tier.key, tier.label);

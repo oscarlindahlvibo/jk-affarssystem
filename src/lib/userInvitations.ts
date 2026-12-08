@@ -62,11 +62,12 @@ export async function inviteCarrierAccount(data: {
 
 export async function resetAccountPassword(
   userId: string,
-  mode: "generate" | "email"
+  mode: "generate" | "email" | "set",
+  extra?: { newPassword: string; adminPassword: string }
 ): Promise<{ ok: true; password?: string } | { ok: false; reason: string }> {
   if (!supabase) return { ok: false, reason: "Supabase är inte konfigurerat." };
   const { data: response, error } = await supabase.functions.invoke("invite-user", {
-    body: { action: "reset_password", user_id: userId, mode },
+    body: { action: "reset_password", user_id: userId, mode, ...(extra ? { new_password: extra.newPassword, admin_password: extra.adminPassword } : {}) },
   });
   if (error) return { ok: false, reason: await invitationError(error, "Åtgärden misslyckades.") };
   return { ok: true, password: typeof response?.password === "string" ? response.password : undefined };

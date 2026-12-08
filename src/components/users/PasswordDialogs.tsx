@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button } from "../ui/Button";
+import { Field, inputClass } from "../ui/Field";
 import { Modal } from "../ui/Modal";
 import { resetAccountPassword } from "../../lib/userInvitations";
 
@@ -46,6 +47,21 @@ export function ResetPasswordModal({
   onError: (reason: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const [chosen, setChosen] = useState("");
+  const [adminPassword, setAdminPassword] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+
+  async function runSet(event: React.FormEvent) {
+    event.preventDefault();
+    if (chosen.length < 12) return setFormError("Lösenordet måste innehålla minst 12 tecken.");
+    setBusy(true);
+    setFormError(null);
+    const result = await resetAccountPassword(target.id, "set", { newPassword: chosen, adminPassword });
+    setBusy(false);
+    if (!result.ok) return setFormError(result.reason);
+    onEmailed(`Lösenordet för ${target.full_name} är ändrat. Det nya lösenordet gäller direkt.`);
+  }
 
   async function run(mode: "generate" | "email") {
     setBusy(true);
@@ -56,6 +72,27 @@ export function ResetPasswordModal({
     else onEmailed(`En länk för att välja nytt lösenord har skickats till ${target.email}.`);
   }
 
+  if (choosing) {
+    return (
+      <Modal open onClose={() => !busy && onClose()} title={`Välj lösenord – ${target.full_name}`}>
+        <form onSubmit={runSet} className="space-y-4">
+          <Field label={`Nytt lösenord för ${target.full_name}`}>
+            <input required minLength={12} autoComplete="new-password" type="password" className={inputClass} value={chosen} onChange={(e) => setChosen(e.target.value)} />
+          </Field>
+          <Field label="Ditt eget lösenord (bekräftelse)">
+            <input required autoComplete="current-password" type="password" className={inputClass} value={adminPassword} onChange={(e) => setAdminPassword(e.target.value)} />
+          </Field>
+          <p className="text-xs text-slate-500">Minst 12 tecken. Det gamla lösenordet slutar gälla direkt. Ge användaren det nya lösenordet på ett säkert sätt.</p>
+          {formError && <p className="text-sm text-red-600">{formError}</p>}
+          <div className="flex justify-end gap-2 border-t border-border pt-4">
+            <Button type="button" variant="secondary" disabled={busy} onClick={() => setChoosing(false)}>Tillbaka</Button>
+            <Button type="submit" disabled={busy}>{busy ? "Sparar..." : "Spara lösenord"}</Button>
+          </div>
+        </form>
+      </Modal>
+    );
+  }
+
   return (
     <Modal open onClose={() => !busy && onClose()} title={`Nytt lösenord – ${target.full_name}`}>
       <div className="space-y-4">
@@ -63,6 +100,9 @@ export function ResetPasswordModal({
         <div className="space-y-2">
           <Button type="button" className="w-full" disabled={busy} onClick={() => void run("generate")}>
             {busy ? "Arbetar..." : "Generera nytt lösenord och visa det"}
+          </Button>
+          <Button type="button" variant="secondary" className="w-full" disabled={busy} onClick={() => setChoosing(true)}>
+            Välj lösenord själv
           </Button>
           <Button type="button" variant="secondary" className="w-full" disabled={busy} onClick={() => void run("email")}>
             Skicka länk till {target.email}

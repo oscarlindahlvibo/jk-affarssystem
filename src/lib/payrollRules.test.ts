@@ -199,3 +199,38 @@ describe("computePayroll: frånvaro, rast och scheman som ändras", () => {
     expect(noTerms.days.find((d) => d.date === "2026-10-12")!.notes.join(" ")).toContain("Saknar gällande schema");
   });
 });
+
+describe("OB 17:00–07:00", () => {
+  it("räknar bara tid mellan 17 och 07 som OB (dagpass 06:00–19:00 = 1 h + 2 h)", () => {
+    const result = run([span("a", "work", "2026-10-13", "06:00", "2026-10-13", "19:00")], [terms()]);
+    expect(result.days.find((d) => d.date === "2026-10-13")!.obMinutes).toBe(180);
+    expect(result.totals.obMinutes).toBe(180);
+  });
+
+  it("dagtid 07:00–17:00 ger ingen OB", () => {
+    const result = run([span("a", "work", "2026-10-13", "07:00", "2026-10-13", "17:00")], [terms()]);
+    expect(result.totals.obMinutes).toBe(0);
+  });
+
+  it("nattpass över midnatt ger all tid som OB, på startdagen (start_day)", () => {
+    const result = run([span("a", "work", "2026-10-13", "22:00", "2026-10-14", "06:00")], [terms()]);
+    expect(result.days.find((d) => d.date === "2026-10-13")!.obMinutes).toBe(480);
+  });
+
+  it("nattpass delas på dagar när passet delas vid midnatt", () => {
+    const result = run([span("a", "work", "2026-10-13", "22:00", "2026-10-14", "06:00")], [terms({ dayBucketing: "split_midnight" })]);
+    expect(result.days.find((d) => d.date === "2026-10-13")!.obMinutes).toBe(120);
+    expect(result.days.find((d) => d.date === "2026-10-14")!.obMinutes).toBe(360);
+  });
+
+  it("rast räknas inte som OB och OB kan stängas av", () => {
+    const spans = [span("a", "work", "2026-10-13", "16:00", "2026-10-13", "18:00"), span("b", "break", "2026-10-13", "18:00", "2026-10-13", "18:30")];
+    expect(run(spans, [terms()]).totals.obMinutes).toBe(60);
+    expect(run(spans, [terms({ ob: { enabled: false, from: "17:00", to: "07:00" } })]).totals.obMinutes).toBe(0);
+  });
+
+  it("hanterar sommartidens slut (nattpass 25 okt 2026 är 9 h verklig tid)", () => {
+    const result = run([span("a", "work", "2026-10-24", "22:00", "2026-10-25", "06:00")], [terms()], "2026-10-19", "2026-10-25");
+    expect(result.totals.obMinutes).toBe(540);
+  });
+});

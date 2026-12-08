@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { NavLink } from "react-router-dom";
+import { ChangePasswordModal } from "../users/ChangePasswordModal";
 import {
   LayoutDashboard,
   ClipboardList,
@@ -16,6 +18,7 @@ import {
   UserCog,
   Inbox,
   LogOut,
+  KeyRound,
   X,
 } from "lucide-react";
 import { useAuth } from "../../lib/auth";
@@ -54,6 +57,7 @@ const NAV_ITEMS = [
 export function Sidebar({ open = false, onClose }: { open?: boolean; onClose?: () => void }) {
   const { currentProfile, signOut } = useAuth();
   const permissions = usePermissions();
+  const [changingPassword, setChangingPassword] = useState(false);
   const { projects, contactSubmissions } = useStore();
   const newInquiryCount = contactSubmissions.filter((item) => item.status === "new").length;
 
@@ -127,12 +131,16 @@ export function Sidebar({ open = false, onClose }: { open?: boolean; onClose?: (
             <div className="truncate text-xs font-medium text-white">{currentProfile?.full_name ?? "Okänd"}</div>
             <div className="truncate text-[11px] text-slate-400">{currentProfile ? ROLE_LABELS[currentProfile.role] : ""}</div>
           </div>
+          <button onClick={() => setChangingPassword(true)} title="Byt lösenord" className="text-slate-400 hover:text-white">
+            <KeyRound size={15} />
+          </button>
           <button onClick={() => signOut()} title="Byt användare / logga ut" className="text-slate-400 hover:text-white">
             <LogOut size={15} />
           </button>
         </div>
       </div>
       </aside>
+      {changingPassword && <ChangePasswordModal onClose={() => setChangingPassword(false)} />}
     </>
   );
 }

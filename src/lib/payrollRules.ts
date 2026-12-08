@@ -11,6 +11,7 @@ import {
   PAYROLL_TIME_ZONE,
   startOfIsoWeek,
   startOfLocalDay,
+  zonedTimeToUtc,
 } from "./stockholmTime";
 import { holidayOn } from "./swedishHolidays";
 
@@ -42,6 +43,8 @@ export interface OvertimeRuleConfig {
   // Schemalagd tid på helgdag räknas som 0 (arbete på röd dag blir då övertid/extra tid).
   holidayScheduledZero: boolean;
   autoBreak: { enabled: boolean; afterMinutes: number; deductMinutes: number; onlyIfNoBreakRegistered: boolean };
+  // OB-tillägg: stämplad arbetstid mellan from och to (HH:MM, svensk tid, alla dagar) räknas automatiskt som OB.
+  ob: { enabled: boolean; from: string; to: string };
 }
 
 export const DEFAULT_OVERTIME_RULES: OvertimeRuleConfig = {
@@ -57,6 +60,7 @@ export const DEFAULT_OVERTIME_RULES: OvertimeRuleConfig = {
   treatHolidayEveAsHoliday: false,
   holidayScheduledZero: true,
   autoBreak: { enabled: false, afterMinutes: 300, deductMinutes: 30, onlyIfNoBreakRegistered: true },
+  ob: { enabled: true, from: "17:00", to: "07:00" },
 };
 
 export interface EmployeeTerms {
@@ -87,6 +91,8 @@ export interface PayrollDay {
   workedMinutes: number;
   breakMinutes: number;
   ordinaryMinutes: number;
+  // Arbetad tid inom OB-fönstret (ingår i arbetad tid; betalas som tillägg).
+  obMinutes: number;
   overtime: Record<string, number>;
   absence: Record<string, number>;
   notes: string[];
@@ -99,6 +105,7 @@ export interface PayrollTotals {
   workedMinutes: number;
   breakMinutes: number;
   ordinaryMinutes: number;
+  obMinutes: number;
   overtime: Record<string, number>;
   absence: Record<string, number>;
   openEntryIds: string[];
@@ -131,20 +138,45 @@ export function dayTypeOf(date: string, rules: OvertimeRuleConfig): { type: DayT
 
 interface DayBucket {
   worked: number;
+  ob: number;
   breakMinutes: number;
   entryIds: Set<string>;
 }
 
-function addToBucket(buckets: Map<string, DayBucket>, date: string, type: AttendanceSpan["type"], minutes: number, id: string) {
+function addToBucket(buckets: Map<string, DayBucket>, date: string, type: AttendanceSpan["type"], minutes: number, id: string, ob = 0) {
   if (minutes <= 0) return;
-  const bucket = buckets.get(date) ?? { worked: 0, breakMinutes: 0, entryIds: new Set<string>() };
-  if (type === "work") bucket.worked += minutes;
+  const bucket = buckets.get(date) ?? { worked: 0, ob: 0, breakMinutes: 0, entryIds: new Set<string>() };
+  if (type === "work") {
+    bucket.worked += minutes;
+    bucket.ob += ob;
+  }
   else bucket.breakMinutes += minutes;
   bucket.entryIds.add(id);
   buckets.set(date, bucket);
 }
 
-function bucketSpans(spans: AttendanceSpan[], bucketing: OvertimeRuleConfig["dayBucketing"], timeZone: string) {
+// Antal minuter av [start, end) som ligger inom OB-fönstret from–to (svensk tid, varje dygn).
+// Fönstret kan gå över midnatt (17:00–07:00) eller ligga inom ett dygn.
+export function obMinutesWithin(start: Date | string, end: Date | string, ob: OvertimeRuleConfig["ob"], timeZone = PAYROLL_TIME_ZONE): number {
+  if (!ob.enabled) return 0;
+  const startMs = new Date(start).getTime();
+  const endMs = new Date(end).getTime();
+  if (!(endMs > startMs)) return 0;
+  const wraps = ob.to <= ob.from;
+  let total = 0;
+  const overlap = (a: Date, b: Date) => Math.max(Math.min(endMs, b.getTime()) - Math.max(startMs, a.getTime()), 0);
+  for (let date = addDays(localDateKey(startMs, timeZone), -1); compareDateKeys(date, localDateKey(endMs, timeZone)) <= 0; date = addDays(date, 1)) {
+    if (wraps) {
+      total += overlap(startOfLocalDay(date, timeZone), zonedTimeToUtc(date, ob.to, timeZone));
+      total += overlap(zonedTimeToUtc(date, ob.from, timeZone), startOfLocalDay(addDays(date, 1), timeZone));
+    } else {
+      total += overlap(zonedTimeToUtc(date, ob.from, timeZone), zonedTimeToUtc(date, ob.to, timeZone));
+    }
+  }
+  return Math.floor(total / 60000);
+}
+
+function bucketSpans(spans: AttendanceSpan[], bucketing: OvertimeRuleConfig["dayBucketing"], timeZone: string, ob: OvertimeRuleConfig["ob"]) {
   const buckets = new Map<string, DayBucket>();
   const open: string[] = [];
   for (const span of spans) {
@@ -155,7 +187,7 @@ function bucketSpans(spans: AttendanceSpan[], bucketing: OvertimeRuleConfig["day
     const total = minutesBetweenInstants(span.start, span.end);
     const startDate = localDateKey(span.start, timeZone);
     if (bucketing === "start_day") {
-      addToBucket(buckets, startDate, span.type, total, span.id);
+      addToBucket(buckets, startDate, span.type, total, span.id, span.type === "work" ? obMinutesWithin(span.start, span.end, ob, timeZone) : 0);
       continue;
     }
     let cursor = new Date(span.start);
@@ -164,7 +196,7 @@ function bucketSpans(spans: AttendanceSpan[], bucketing: OvertimeRuleConfig["day
     while (cursor < end) {
       const nextMidnight = startOfLocalDay(addDays(date, 1), timeZone);
       const sliceEnd = nextMidnight < end ? nextMidnight : end;
-      addToBucket(buckets, date, span.type, minutesBetweenInstants(cursor, sliceEnd), span.id);
+      addToBucket(buckets, date, span.type, minutesBetweenInstants(cursor, sliceEnd), span.id, span.type === "work" ? obMinutesWithin(cursor, sliceEnd, ob, timeZone) : 0);
       cursor = sliceEnd;
       date = addDays(date, 1);
     }
@@ -204,7 +236,7 @@ export interface PayrollInput {
 }
 
 function emptyTotals(): PayrollTotals {
-  return { days: 0, scheduledMinutes: 0, workedMinutes: 0, breakMinutes: 0, ordinaryMinutes: 0, overtime: {}, absence: {}, openEntryIds: [] };
+  return { days: 0, scheduledMinutes: 0, workedMinutes: 0, breakMinutes: 0, ordinaryMinutes: 0, obMinutes: 0, overtime: {}, absence: {}, openEntryIds: [] };
 }
 
 function add(record: Record<string, number>, key: string, minutes: number) {
@@ -217,8 +249,9 @@ export function computePayroll(input: PayrollInput): PayrollResult {
   // Veckoackumulering kräver hela veckan även när löneperioden börjar mitt i veckan.
   const calcStart = startOfIsoWeek(input.periodStart);
   const dates = eachDate(calcStart, input.periodEnd);
-  const bucketing = (termsFor(input.periodEnd, input.termsVersions) ?? termsFor(input.periodStart, input.termsVersions))?.rules.dayBucketing ?? "start_day";
-  const { buckets, open } = bucketSpans(input.spans, bucketing, timeZone);
+  const bucketTerms = termsFor(input.periodEnd, input.termsVersions) ?? termsFor(input.periodStart, input.termsVersions);
+  const bucketing = bucketTerms?.rules.dayBucketing ?? "start_day";
+  const { buckets, open } = bucketSpans(input.spans, bucketing, timeZone, bucketTerms?.rules.ob ?? DEFAULT_OVERTIME_RULES.ob);
 
   const absenceByDate = new Map<string, Record<string, number>>();
   for (const absence of input.absences) {
@@ -256,6 +289,7 @@ export function computePayroll(input: PayrollInput): PayrollResult {
           workedMinutes: bucket?.worked ?? 0,
           breakMinutes: bucket?.breakMinutes ?? 0,
           ordinaryMinutes: 0,
+          obMinutes: 0,
           overtime: {},
           absence,
           notes,
@@ -314,6 +348,7 @@ export function computePayroll(input: PayrollInput): PayrollResult {
         workedMinutes: worked,
         breakMinutes,
         ordinaryMinutes: ordinary,
+        obMinutes: Math.min(bucket?.ob ?? 0, worked),
         overtime,
         absence,
         notes,
@@ -330,6 +365,7 @@ export function computePayroll(input: PayrollInput): PayrollResult {
     totals.workedMinutes += day.workedMinutes;
     totals.breakMinutes += day.breakMinutes;
     totals.ordinaryMinutes += day.ordinaryMinutes;
+    totals.obMinutes += day.obMinutes;
     for (const [key, minutes] of Object.entries(day.overtime)) add(totals.overtime, key, minutes);
     for (const [key, minutes] of Object.entries(day.absence)) add(totals.absence, key, minutes);
   }

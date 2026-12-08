@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Clock, FileText, Loader2, LogOut, MapPin, Package, Pencil, Plus, Trash2, Truck } from "lucide-react";
+import { Clock, FileText, KeyRound, Loader2, LogOut, MapPin, Package, Pencil, Plus, Trash2, Truck } from "lucide-react";
 import type { CarrierAssignment } from "../types";
 import { WORK_TYPES } from "../types";
 import { useAuth } from "../lib/auth";
@@ -14,6 +14,7 @@ import { Button } from "../components/ui/Button";
 import { Field, inputClass } from "../components/ui/Field";
 import { Modal } from "../components/ui/Modal";
 import { Panel } from "../components/ui/Panel";
+import { ChangePasswordModal } from "../components/users/ChangePasswordModal";
 
 function ReportModal({
   assignment,
@@ -120,6 +121,7 @@ function ReportModal({
 
 export function CarrierPortalPage() {
   const { currentCarrierUser, signOut } = useAuth();
+  const [changingPassword, setChangingPassword] = useState(false);
   const [assignments, setAssignments] = useState<CarrierAssignment[]>([]);
   const [reports, setReports] = useState<CarrierReportRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -172,7 +174,10 @@ export function CarrierPortalPage() {
             <h1 className="text-xl font-semibold text-slate-900">Transportörsportal</h1>
             <p className="text-sm text-slate-500">{currentCarrierUser?.full_name}</p>
           </div>
-          <Button variant="secondary" onClick={() => void signOut()}><LogOut size={15} /> Logga ut</Button>
+          <div className="flex gap-2">
+            <Button variant="secondary" onClick={() => setChangingPassword(true)}><KeyRound size={15} /> Byt lösenord</Button>
+            <Button variant="secondary" onClick={() => void signOut()}><LogOut size={15} /> Logga ut</Button>
+          </div>
         </div>
       </header>
 
@@ -242,6 +247,7 @@ export function CarrierPortalPage() {
           onSaved={() => { setNotice("Rapporten sparades."); void load(); }}
         />
       )}
+      {changingPassword && <ChangePasswordModal onClose={() => setChangingPassword(false)} />}
     </div>
   );
 }

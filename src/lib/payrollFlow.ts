@@ -9,6 +9,7 @@ const uuid = () => crypto.randomUUID();
 export interface TotalsLike {
   workedMinutes?: number;
   ordinaryMinutes?: number;
+  obMinutes?: number;
   overtime?: Record<string, number>;
   absence?: Record<string, number>;
 }
@@ -85,7 +86,7 @@ export function reviewStatement(state: AttendanceState, actor: Actor, statementI
 }
 
 function flatten(totals: TotalsLike | null): Record<string, number> {
-  return { ordinary: totals?.ordinaryMinutes ?? 0, ...(totals?.overtime ?? {}), ...(totals?.absence ?? {}) };
+  return { ordinary: totals?.ordinaryMinutes ?? 0, ob: totals?.obMinutes ?? 0, ...(totals?.overtime ?? {}), ...(totals?.absence ?? {}) };
 }
 
 export function recordAdjustment(state: AttendanceState, actor: Actor, statementId: string, newTotals: Record<string, unknown>, newDays: unknown[], reason: string, nowIso = new Date().toISOString()): { state: AttendanceState; rows: number } {

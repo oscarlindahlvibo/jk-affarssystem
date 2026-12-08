@@ -160,6 +160,13 @@ function RuleSetsPanel() {
       <div className="mt-4 space-y-2 text-sm">
         <label className="flex items-center gap-2"><input type="checkbox" checked={rules.treatHolidayEveAsHoliday} onChange={(e) => setRules({ ...rules, treatHolidayEveAsHoliday: e.target.checked })} /> Behandla helgdagsafton som helgdag</label>
         <label className="flex items-center gap-2"><input type="checkbox" checked={rules.holidayScheduledZero} onChange={(e) => setRules({ ...rules, holidayScheduledZero: e.target.checked })} /> Schemalagd tid på helgdag räknas som 0</label>
+        <label className="flex items-center gap-2"><input type="checkbox" checked={rules.ob.enabled} onChange={(e) => setRules({ ...rules, ob: { ...rules.ob, enabled: e.target.checked } })} /> Räkna OB automatiskt på stämplad tid</label>
+        {rules.ob.enabled && (
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label="OB från (klockslag)"><input type="time" className={inputClass} value={rules.ob.from} onChange={(e) => setRules({ ...rules, ob: { ...rules.ob, from: e.target.value } })} /></Field>
+            <Field label="OB till (klockslag, nästa dag om tidigare än start)"><input type="time" className={inputClass} value={rules.ob.to} onChange={(e) => setRules({ ...rules, ob: { ...rules.ob, to: e.target.value } })} /></Field>
+          </div>
+        )}
         <label className="flex items-center gap-2"><input type="checkbox" checked={rules.autoBreak.enabled} onChange={(e) => setRules({ ...rules, autoBreak: { ...rules.autoBreak, enabled: e.target.checked } })} /> Automatiskt rastavdrag</label>
         {rules.autoBreak.enabled && (
           <div className="grid gap-3 sm:grid-cols-3">

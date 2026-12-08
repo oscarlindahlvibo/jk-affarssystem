@@ -5,6 +5,7 @@ import {
   FileSignature,
   FileText,
   Loader2,
+  KeyRound,
   LogOut,
   MapPin,
   MessageSquareText,
@@ -23,6 +24,7 @@ import { Field, inputClass } from "../components/ui/Field";
 import { AddressAutocomplete } from "../components/ui/AddressAutocomplete";
 import { Modal } from "../components/ui/Modal";
 import { Panel } from "../components/ui/Panel";
+import { ChangePasswordModal } from "../components/users/ChangePasswordModal";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import { CustomerFreightCalculatorPanel } from "../components/customers/CustomerFreightCalculatorPanel";
 import { formatDateAndTime, formatDateTime } from "../lib/format";
@@ -88,6 +90,7 @@ function canSelfServeBooking(project: Project) {
 
 export function CustomerPortalPage() {
   const { currentCustomerUser, signOut } = useAuth();
+  const [changingPassword, setChangingPassword] = useState(false);
   const {
     customers,
     projects,
@@ -268,9 +271,14 @@ export function CustomerPortalPage() {
               {customer?.company_name ?? "Kund"} · {currentCustomerUser?.full_name}
             </p>
           </div>
-          <Button variant="secondary" onClick={() => void signOut()}>
-            <LogOut size={15} /> Logga ut
-          </Button>
+          <div className="flex gap-2">
+            <Button variant="secondary" onClick={() => setChangingPassword(true)}>
+              <KeyRound size={15} /> Byt lösenord
+            </Button>
+            <Button variant="secondary" onClick={() => void signOut()}>
+              <LogOut size={15} /> Logga ut
+            </Button>
+          </div>
         </div>
       </header>
 
@@ -636,6 +644,7 @@ export function CustomerPortalPage() {
           </div>
         )}
       </Modal>
+      {changingPassword && <ChangePasswordModal onClose={() => setChangingPassword(false)} />}
     </div>
   );
 }

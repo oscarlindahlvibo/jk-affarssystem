@@ -18,7 +18,10 @@ type InviteRequest = {
   // Befintlig personal: nytt lösenord (generate = visas för admin, email = återställningslänk per e-post).
   action?: "reset_password";
   user_id?: string;
-  mode?: "generate" | "email";
+  mode?: "generate" | "email" | "set";
+  // mode "set": adminens valda lösenord till användaren, bekräftat med adminens eget lösenord.
+  new_password?: string;
+  admin_password?: string;
 };
 
 function corsHeaders(origin: string | null) {
@@ -116,7 +119,7 @@ Deno.serve(async (request) => {
   if (body.action === "reset_password") {
     const userId = body.user_id ?? "";
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) return json({ error: "Ogiltig användare" }, 400, origin);
-    if (body.mode !== "generate" && body.mode !== "email") return json({ error: "Ogiltigt läge" }, 400, origin);
+    if (body.mode !== "generate" && body.mode !== "email" && body.mode !== "set") return json({ error: "Ogiltigt läge" }, 400, origin);
     let target: { id: string; email: string; status: string } | null = null;
     let targetTable = "profiles";
     for (const table of ["profiles", "customer_users", "carrier_users"]) {
@@ -139,7 +142,19 @@ Deno.serve(async (request) => {
       return json({ ok: true, mode: "email", email: target.email }, 200, origin);
     }
 
-    const newPassword = generatePassword();
+    let newPassword = generatePassword();
+    if (body.mode === "set") {
+      const chosen = body.new_password ?? "";
+      if (chosen.length < 12 || chosen.length > 72) return json({ error: "Lösenordet måste vara 12–72 tecken." }, 400, origin);
+      if (!body.admin_password || !requester.email) return json({ error: "Bekräfta med ditt eget lösenord." }, 400, origin);
+      const verify = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+        method: "POST",
+        headers: { apikey: ANON_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ email: requester.email, password: body.admin_password }),
+      });
+      if (!verify.ok) return json({ error: "Ditt lösenord stämmer inte." }, 403, origin);
+      newPassword = chosen;
+    }
     const update = await api(`/auth/v1/admin/users/${userId}`, {
       method: "PUT",
       body: JSON.stringify({ password: newPassword, email_confirm: true }),
@@ -151,7 +166,7 @@ Deno.serve(async (request) => {
     if (target.status === "inbjuden") {
       await api(`/rest/v1/${targetTable}?id=eq.${userId}`, { method: "PATCH", body: JSON.stringify({ status: "aktiv" }) });
     }
-    return json({ ok: true, mode: "generate", password: newPassword, status: "aktiv" }, 200, origin);
+    return json({ ok: true, mode: body.mode, ...(body.mode === "generate" ? { password: newPassword } : {}), status: "aktiv" }, 200, origin);
   }
 
   const accountType = body.account_type;
