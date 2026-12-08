@@ -23,6 +23,7 @@ import { MyTasksPage } from "./pages/MyTasksPage";
 import { StampelklockaPage } from "./pages/StampelklockaPage";
 import { LoneunderlagPage } from "./pages/LoneunderlagPage";
 import { PayrollSettingsPage } from "./pages/PayrollSettingsPage";
+import { ActivitySettingsPage } from "./pages/ActivitySettingsPage";
 import { ImportPage } from "./pages/ImportPage";
 import { OrderImportPage } from "./pages/OrderImportPage";
 import { ProjectPrint } from "./pages/ProjectPrint";
@@ -120,6 +121,7 @@ function AppRoutes() {
           <Route path="/personal" element={<RequireAdmin><PersonnelPage /></RequireAdmin>} />
           <Route path="/raknesnurra" element={<Navigate to="/installningar/raknesnurra" replace />} />
           <Route path="/installningar" element={<RequireAdmin><SettingsPage /></RequireAdmin>} />
+          <Route path="/installningar/aktiviteter" element={<RequireAdmin><ActivitySettingsPage /></RequireAdmin>} />
           <Route path="/installningar/raknesnurra" element={<RequireAdmin><FreightCalculatorSettingsPage /></RequireAdmin>} />
         </Route>
         <Route path="/projekt/:id/skriv-ut" element={<RequireInternal><ProjectPrint /></RequireInternal>} />

@@ -1,16 +1,19 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AssignmentSession } from "../types";
+import type { ActivityCategory, AssignmentSession } from "../types";
 import { useAuth } from "../lib/auth";
-import { useStore } from "./store";
 import { useAttendance } from "./attendance";
 import { useWorkReports } from "./workReports";
 import { isSupabaseConfigured } from "../lib/supabase";
 import { canViewPayroll } from "../lib/attendanceEngine";
-import { cancelSession, finishSession, setWaiting, startSession } from "../lib/sessionEngine";
+import { sameTarget, targetOfSession, type ActivityTarget, type DayRowPayload } from "../lib/activities";
 import type { WorkReportInput } from "../lib/workReportEngine";
 import * as repo from "./sessionRepository";
 
+// Aktivitetspass: tid på uppdrag eller kategorier under arbetsdagen. Bara ett pass pågår åt gången.
+// Mockläget (utan databas) klarar att byta aktivitet; att registrera hela dagar kräver databasen.
 const MOCK_KEY = "jk-mock-assignment-sessions";
+const MOCK_CATEGORIES: ActivityCategory[] = ["Kontor", "Lager", "Utbildning", "Övrigt arbete"].map((label, index) => ({ id: `mock-cat-${index}`, org_id: "mock", label, active: true, sort_order: index }));
+const HISTORY_DAYS = 100;
 
 function readSessions(): AssignmentSession[] {
   try {
@@ -24,13 +27,20 @@ function readSessions(): AssignmentSession[] {
 interface SessionsShape {
   isLoading: boolean;
   error: string | null;
-  // Mina pågående uppdrag och (för behöriga) övrigas pågående uppdrag.
-  mine: AssignmentSession[];
-  others: AssignmentSession[];
-  start: (projectId: string, taskId?: string | null) => Promise<{ clockedIn: boolean }>;
-  setWaiting: (id: string, on: boolean) => Promise<void>;
-  finish: (id: string, report: WorkReportInput) => Promise<void>;
-  cancel: (id: string) => Promise<void>;
+  categories: ActivityCategory[];
+  // Mitt pågående pass.
+  current: AssignmentSession | null;
+  // Alla pass de senaste dagarna (egna, och för behöriga hela personalens), nyast först.
+  sessions: AssignmentSession[];
+  // Pågående pass för all personal (behöriga), plus mitt eget.
+  open: AssignmentSession[];
+  // Byt aktivitet. Är man inte instämplad stämplas man in först.
+  switchActivity: (target: ActivityTarget) => Promise<void>;
+  report: (id: string, input: WorkReportInput) => Promise<void>;
+  registerDay: (date: string, rows: DayRowPayload[], reason: string) => Promise<void>;
+  addCategory: (label: string) => Promise<void>;
+  updateCategory: (id: string, patch: Partial<Pick<ActivityCategory, "label" | "active" | "sort_order">>) => Promise<void>;
+  deleteCategory: (id: string) => Promise<void>;
   refresh: () => Promise<void>;
 }
 
@@ -38,13 +48,13 @@ const Ctx = createContext<SessionsShape | null>(null);
 
 export function SessionsProvider({ children }: { children: ReactNode }) {
   const { currentProfile } = useAuth();
-  const { projects } = useStore();
   const attendance = useAttendance();
   const workReports = useWorkReports();
   const active = currentProfile?.status === "aktiv";
   const actor = useMemo(() => (currentProfile && active ? { id: currentProfile.id, orgId: currentProfile.org_id } : null), [currentProfile, active]);
 
   const [sessions, setSessions] = useState<AssignmentSession[]>(() => (isSupabaseConfigured ? [] : readSessions()));
+  const [categories, setCategories] = useState<ActivityCategory[]>(() => (isSupabaseConfigured ? [] : MOCK_CATEGORIES));
   const ref = useRef(sessions);
   const commit = useCallback((next: AssignmentSession[]) => {
     ref.current = next;
@@ -55,7 +65,10 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
 
   const reload = useCallback(async () => {
     if (!isSupabaseConfigured || !active) return;
-    commit(await repo.loadOpenSessions());
+    const since = new Date(Date.now() - HISTORY_DAYS * 86400000).toISOString();
+    const [rows, cats] = await Promise.all([repo.loadSessions(since), repo.loadCategories()]);
+    commit(rows);
+    setCategories(cats);
   }, [active, commit]);
 
   useEffect(() => {
@@ -64,7 +77,7 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
     setIsLoading(true);
     reload()
       .then(() => live && setError(null))
-      .catch((e) => live && setError(e instanceof Error ? e.message : "Kunde inte läsa pågående uppdrag."))
+      .catch((e) => live && setError(e instanceof Error ? e.message : "Kunde inte läsa aktiviteter."))
       .finally(() => live && setIsLoading(false));
     return () => {
       live = false;
@@ -85,75 +98,99 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
     return actor;
   }, [actor]);
 
-  const start: SessionsShape["start"] = useCallback(
-    async (projectId, taskId = null) => {
-      const who = requireActor();
-      // En enda klocka: startas ett uppdrag utan att man är instämplad stämplas man också in för dagen.
-      let clockedIn = false;
-      if (!attendance.openEntry) {
-        await attendance.clock("clockin");
-        clockedIn = true;
-      }
-      const args = { id: crypto.randomUUID(), projectId, taskId };
-      if (isSupabaseConfigured) {
-        await repo.rpcSessionStart(args);
-        await reload();
-      } else {
-        const nowIso = new Date().toISOString();
-        commit(startSession(ref.current, who, { ...args, startedIso: nowIso }, projects.find((p) => p.id === projectId), nowIso));
-      }
-      return { clockedIn };
-    },
-    [attendance, commit, projects, reload, requireActor]
-  );
+  const current = useMemo(() => sessions.find((s) => !s.ended_at && s.user_id === actor?.id) ?? null, [sessions, actor]);
+  const canSeeOthers = Boolean(currentProfile && canViewPayroll(currentProfile.role));
+  const open = useMemo(() => sessions.filter((s) => !s.ended_at && (s.user_id === actor?.id || (canSeeOthers && s.org_id === actor?.orgId))), [sessions, actor, canSeeOthers]);
 
-  const setWaitingAction: SessionsShape["setWaiting"] = useCallback(
-    async (id, on) => {
+  const switchActivity: SessionsShape["switchActivity"] = useCallback(
+    async (target) => {
       const who = requireActor();
+      if (target.kind === "none") throw new Error("Välj ett uppdrag eller en kategori.");
+      if (current && sameTarget(targetOfSession(current), target)) return;
+      // En enda klocka: väljer man aktivitet utan att vara instämplad stämplas man också in.
+      if (!attendance.openEntry) await attendance.clock("clockin");
+      const args = {
+        id: crypto.randomUUID(),
+        projectId: target.kind === "project" ? target.projectId : null,
+        taskId: target.kind === "project" ? target.taskId : null,
+        categoryId: target.kind === "category" ? target.categoryId : null,
+      };
       if (isSupabaseConfigured) {
-        await repo.rpcSessionWait(id, on);
+        await repo.rpcActivitySwitch(args);
         await reload();
         return;
       }
-      commit(setWaiting(ref.current, who, id, on, new Date().toISOString()));
+      const nowIso = new Date().toISOString();
+      commit([
+        { id: args.id, org_id: who.orgId, user_id: who.id, project_id: args.projectId, category_id: args.categoryId, task_id: args.taskId, started_at: nowIso, ended_at: null, waiting_started_at: null, waiting_minutes: 0, report_id: null, created_at: nowIso },
+        ...ref.current.map((s) => (!s.ended_at && s.user_id === who.id ? { ...s, ended_at: nowIso } : s)),
+      ]);
     },
-    [commit, reload, requireActor]
+    [attendance, commit, current, reload, requireActor]
   );
 
-  const finish: SessionsShape["finish"] = useCallback(
-    async (id, report) => {
-      const who = requireActor();
-      const endedIso = new Date().toISOString();
+  const report: SessionsShape["report"] = useCallback(
+    async (id, input) => {
+      requireActor();
       if (isSupabaseConfigured) {
-        // Uppdraget avslutas och rapporten sparas i samma databastransaktion.
-        await repo.rpcSessionFinish(id, endedIso, report);
+        await repo.rpcActivityReport(id, input);
         await Promise.all([reload(), workReports.refresh()]);
         return;
       }
-      await workReports.saveReport(report);
-      commit(finishSession(ref.current, who, id, endedIso, report.id, endedIso));
+      await workReports.saveReport(input);
+      commit(ref.current.map((s) => (s.id === id ? { ...s, report_id: input.id } : s)));
     },
     [commit, reload, requireActor, workReports]
   );
 
-  const cancel: SessionsShape["cancel"] = useCallback(
-    async (id) => {
-      const who = requireActor();
-      if (isSupabaseConfigured) {
-        await repo.rpcSessionCancel(id);
-        await reload();
-        return;
-      }
-      commit(cancelSession(ref.current, who, id));
+  const registerDay: SessionsShape["registerDay"] = useCallback(
+    async (date, rows, reason) => {
+      requireActor();
+      if (!isSupabaseConfigured) throw new Error("Att registrera en hel dag kräver databasen.");
+      await repo.rpcDayRegister(date, rows, reason);
+      await Promise.all([reload(), attendance.refresh()]);
     },
-    [commit, reload, requireActor]
+    [attendance, reload, requireActor]
   );
 
-  const canSeeOthers = Boolean(currentProfile && canViewPayroll(currentProfile.role));
-  const mine = useMemo(() => sessions.filter((s) => !s.ended_at && s.user_id === actor?.id), [sessions, actor]);
-  const others = useMemo(() => (canSeeOthers ? sessions.filter((s) => !s.ended_at && s.user_id !== actor?.id && s.org_id === actor?.orgId) : []), [sessions, actor, canSeeOthers]);
+  const addCategory: SessionsShape["addCategory"] = useCallback(
+    async (label) => {
+      const who = requireActor();
+      if (!isSupabaseConfigured) {
+        setCategories((list) => [...list, { id: crypto.randomUUID(), org_id: who.orgId, label: label.trim(), active: true, sort_order: list.length + 1 }]);
+        return;
+      }
+      await repo.insertCategory(who.orgId, label, categories.reduce((max, c) => Math.max(max, c.sort_order), 0) + 1);
+      await reload();
+    },
+    [categories, reload, requireActor]
+  );
 
-  const value: SessionsShape = { isLoading, error, mine, others, start, setWaiting: setWaitingAction, finish, cancel, refresh: reload };
+  const updateCategory: SessionsShape["updateCategory"] = useCallback(
+    async (id, patch) => {
+      if (!isSupabaseConfigured) {
+        setCategories((list) => list.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+        return;
+      }
+      await repo.updateCategory(id, patch);
+      await reload();
+    },
+    [reload]
+  );
+
+  const deleteCategory: SessionsShape["deleteCategory"] = useCallback(
+    async (id) => {
+      if (!isSupabaseConfigured) {
+        setCategories((list) => list.filter((c) => c.id !== id));
+        return;
+      }
+      await repo.deleteCategory(id);
+      await reload();
+    },
+    [reload]
+  );
+
+  const value: SessionsShape = { isLoading, error, categories, current, sessions, open, switchActivity, report, registerDay, addCategory, updateCategory, deleteCategory, refresh: reload };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

@@ -702,11 +702,22 @@ export interface PayrollLogRow {
 
 // ---- Uppdrag på stämpelklockan ----
 // Underlag för rapportering (projekt, väntetid). Påverkar aldrig lönegrundande närvarotid.
+export interface ActivityCategory {
+  id: string;
+  org_id: string;
+  label: string;
+  active: boolean;
+  sort_order: number;
+}
+
+// Ett aktivitetspass på stämpelklockan: tid på ett uppdrag eller en kategori.
 export interface AssignmentSession {
   id: string;
   org_id: string;
   user_id: string;
-  project_id: string;
+  // Exakt ett av project_id (uppdrag) och category_id (t.ex. Kontor) är satt.
+  project_id: string | null;
+  category_id: string | null;
   task_id: string | null;
   started_at: string;
   ended_at: string | null;

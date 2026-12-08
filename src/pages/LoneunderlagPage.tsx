@@ -13,7 +13,8 @@ import type { PayrollDay, PayrollTotals } from "../lib/payrollRules";
 import { EXPORT_ADAPTERS } from "../lib/payrollExport/adapters";
 import { internalTimeTypes } from "../lib/payrollCompute";
 import { MissingCodesError } from "../lib/payrollExport/lines";
-import { addDays, localDateKey } from "../lib/stockholmTime";
+import { addDays, localDateKey, localTimeKey } from "../lib/stockholmTime";
+import { normalizeRules } from "../lib/payrollCompute";
 
 const STATUS_LABEL: Record<PayrollStatementStatus | "none", string> = {
   none: "Preliminär", preliminary: "Preliminär", submitted: "Inskickad av medarbetare", attested: "Attesterad", reviewed: "Granskad av lön", exported: "Exporterad",
@@ -44,6 +45,20 @@ function DayDetail({ userId, period, onClose }: { userId: string; period: Payrol
   const live = att.compute(userId, period);
   const days = (locked && statement?.days ? (statement.days as PayrollDay[]) : live.days);
   const labels = new Map(internalTimeTypes(att.ruleSets).map((t) => [t.key, t.label]));
+  const rules = useMemo(() => {
+    const row = att.terms.filter((t) => t.user_id === userId && t.valid_from <= period.end_date).sort((a, b) => (a.valid_from < b.valid_from ? 1 : -1))[0];
+    const set = row ? att.ruleSets.find((x) => x.id === row.rule_set_id) : null;
+    return set ? { name: set.name, approved: Boolean(set.approved_at), rules: normalizeRules(set.config) } : null;
+  }, [att.terms, att.ruleSets, userId, period.end_date]);
+  // Stämplade tider per dag (arbete i fet stil, rast/lunch inom parentes).
+  const timesFor = (day: PayrollDay) =>
+    att.state.entries
+      .filter((e) => day.entryIds.includes(e.id))
+      .sort((a, b) => (a.start_time < b.start_time ? -1 : 1))
+      .map((e) => {
+        const range = `${localTimeKey(e.start_time)}–${e.end_time ? localTimeKey(e.end_time) : "pågår"}`;
+        return { id: e.id, text: e.entry_type === "work" ? range : `(${e.entry_type === "lunch" ? "lunch" : "rast"} ${range})`, work: e.entry_type === "work" };
+      });
   const [absenceOpen, setAbsenceOpen] = useState(false);
   const [absence, setAbsence] = useState({ date: period.start_date, kind: ABSENCE_KINDS[0].key, minutes: 480, comment: "", reason: "" });
   const [error, setError] = useState<string | null>(null);
@@ -64,14 +79,21 @@ function DayDetail({ userId, period, onClose }: { userId: string; period: Payrol
         {locked ? "Visar den attesterade, låsta beräkningen." : "Preliminär beräkning från aktuella stämplingar. Den kan ändras tills perioden attesteras."} Fakturerbar kundtid ingår inte här.
       </p>
       {!live.hasTerms && <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">Schema och regler saknas för personen. Ställ in dem under Inställningar → Lön.</p>}
+      {rules && (
+        <div className="mb-3 space-y-1 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+          <div><strong>Övertid</strong> = arbetad tid över dagens schema (kolumnen Schema). {rules.rules.tiers.map((t, i, all) => `${t.label}: ${i === 0 ? "första" : "därefter"} ${t.upToMinutes === null ? "resten" : `${hm((t.upToMinutes - (all[i - 1]?.upToMinutes ?? 0)))}`}`).join(" · ")}. Nivåerna kommer från regelmallen "{rules.name}"{rules.approved ? "." : " som ännu inte är godkänd av admin, så siffrorna är exempelvärden."}</div>
+          {rules.rules.ob.enabled && <div><strong>OB</strong> = arbetad tid mellan {rules.rules.ob.from} och {rules.rules.ob.to} (ingår i Arbetat).</div>}
+        </div>
+      )}
       <div className="overflow-x-auto">
         <table className="w-full min-w-[820px] text-xs [&_td]:px-2 [&_th]:px-2 [&_td]:py-1.5">
-          <thead><tr className="border-b border-border text-left text-slate-500"><th className="py-1.5 whitespace-nowrap">Datum</th><th className="text-left">Dagtyp</th><th className="whitespace-nowrap text-right">Schema</th><th className="whitespace-nowrap text-right">Arbetat</th><th className="whitespace-nowrap text-right">Rast</th><th className="whitespace-nowrap text-right">Ordinarie</th><th className="whitespace-nowrap text-right">OB</th><th className="whitespace-nowrap text-right">Övertid</th><th className="whitespace-nowrap text-right">Frånvaro</th><th className="text-left">Anm.</th></tr></thead>
+          <thead><tr className="border-b border-border text-left text-slate-500"><th className="py-1.5 whitespace-nowrap">Datum</th><th className="text-left">Dagtyp</th><th className="text-left">Tider</th><th className="whitespace-nowrap text-right">Schema</th><th className="whitespace-nowrap text-right">Arbetat</th><th className="whitespace-nowrap text-right">Rast</th><th className="whitespace-nowrap text-right">Ordinarie</th><th className="whitespace-nowrap text-right">OB</th><th className="whitespace-nowrap text-right">Övertid</th><th className="whitespace-nowrap text-right">Frånvaro</th><th className="text-left">Anm.</th></tr></thead>
           <tbody>
             {days.filter((d) => d.workedMinutes || d.scheduledMinutes || sum(d.absence) || d.notes.length).map((d) => (
               <tr key={d.date} className="border-b border-border align-top">
                 <td className="py-1.5 whitespace-nowrap">{d.date}</td>
                 <td className="whitespace-nowrap">{{ weekday: "Vardag", saturday: "Lördag", sunday: "Söndag", holiday: d.holidayName ?? "Helgdag", holiday_eve: d.holidayName ? `${d.holidayName} (afton)` : "Helgdagsafton" }[d.dayType]}</td>
+                <td className="whitespace-nowrap text-slate-700">{timesFor(d).map((t) => <div key={t.id} className={t.work ? "" : "text-slate-400"}>{t.text}</div>)}</td>
                 <td className="whitespace-nowrap text-right">{hm(d.scheduledMinutes)}</td>
                 <td className="whitespace-nowrap text-right">{hm(d.workedMinutes)}</td>
                 <td className="whitespace-nowrap text-right">{hm(d.breakMinutes)}</td>

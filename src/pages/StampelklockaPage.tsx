@@ -1,8 +1,11 @@
 import { useMemo, useState } from "react";
-import { Coffee, LogIn, LogOut, Pencil, Play, Plus, Trash2, Utensils } from "lucide-react";
+import { Coffee, LogIn, LogOut, Pencil, Play, Plus, Repeat, Trash2, Utensils } from "lucide-react";
 import { useAttendance } from "../data/attendance";
 import { useSessions } from "../data/sessions";
-import { AssignmentsPanel } from "../components/sessions/AssignmentsPanel";
+import { ActivityPicker } from "../components/sessions/ActivityPicker";
+import { MyDays } from "../components/sessions/MyDays";
+import { Modal } from "../components/ui/Modal";
+import { activityLabel, targetOfSession, type ActivityTarget } from "../lib/activities";
 import { useStore } from "../data/store";
 import { useNow } from "../components/time/useNow";
 import { Button } from "../components/ui/Button";
@@ -33,56 +36,85 @@ function EntryRow({ entry, onEdit, onDelete }: { entry: AttendanceEntry; onEdit?
 function ClockPanel() {
   const att = useAttendance();
   const sessions = useSessions();
+  const { projects } = useStore();
   const open = att.openEntry;
   const now = useNow(Boolean(open));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [comment, setComment] = useState("");
+  const [switching, setSwitching] = useState(false);
 
   async function run(action: Parameters<typeof att.clock>[0]) {
-    if (action === "clockout" && sessions.mine.length > 0) {
-      setError(`Du har ${sessions.mine.length} pågående uppdrag. Tryck "Klar med uppdraget" (eller avbryt) för varje uppdrag innan du stämplar ut.`);
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
       await att.clock(action, comment);
       setComment("");
+      if (action === "clockout") await sessions.refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Stämplingen misslyckades.");
     } finally {
       setBusy(false);
     }
   }
+
+  async function pick(target: ActivityTarget) {
+    setBusy(true);
+    setError(null);
+    try {
+      await sessions.switchActivity(target);
+      setSwitching(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Aktiviteten kunde inte väljas.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const big = "flex min-h-14 flex-1 items-center justify-center gap-2 rounded-xl px-4 text-base font-semibold shadow-sm transition-colors disabled:opacity-50";
   const state = !open ? "Utstämplad" : open.entry_type === "work" ? "Instämplad" : open.entry_type === "break" ? "På rast" : "På lunch";
+  const currentLabel = sessions.current ? activityLabel(targetOfSession(sessions.current), projects, sessions.categories) : null;
 
   return (
     <Panel title="Stämpelklocka">
       <div className="mb-4 text-center">
         <div className="text-sm text-slate-500">{state}{open ? ` sedan ${localTimeKey(open.start_time)}` : ""}</div>
         <div className="mt-1 font-mono text-4xl font-semibold text-slate-800">{open ? formatClock(now - new Date(open.start_time).getTime()) : "00:00:00"}</div>
-      </div>
-      <div className="flex flex-col gap-2 sm:flex-row">
-        {!open && <button type="button" disabled={busy} onClick={() => run("clockin")} className={`${big} bg-emerald-600 text-white hover:bg-emerald-700`}><LogIn size={20} /> Stämpla in</button>}
-        {open?.entry_type === "work" && (
-          <>
-            <button type="button" disabled={busy} onClick={() => run("break")} className={`${big} bg-amber-500 text-white hover:bg-amber-600`}><Coffee size={20} /> Rast</button>
-            <button type="button" disabled={busy} onClick={() => run("lunch")} className={`${big} bg-amber-500 text-white hover:bg-amber-600`}><Utensils size={20} /> Lunch</button>
-            <button type="button" disabled={busy} onClick={() => run("clockout")} className={`${big} bg-red-600 text-white hover:bg-red-700`}><LogOut size={20} /> Stämpla ut</button>
-          </>
+        {open && (
+          <div className="mt-2 text-sm">
+            {currentLabel ? <>Arbetar med: <strong className="text-slate-800">{currentLabel}</strong></> : <span className="text-slate-500">Ingen aktivitet vald</span>}
+          </div>
         )}
-        {open && open.entry_type !== "work" && (
-          <>
+      </div>
+
+      {!open && (
+        <div className="space-y-4">
+          <div className="text-sm font-medium text-slate-700">Vad ska du arbeta med? Välj så stämplas du in direkt.</div>
+          <ActivityPicker onPick={(target) => void pick(target)} busy={busy} projectLabel="Stämpla in på uppdraget" />
+          <button type="button" disabled={busy} onClick={() => run("clockin")} className="flex w-full items-center justify-center gap-2 rounded-lg border border-border bg-white px-3 py-2 text-sm text-slate-600 hover:bg-slate-50 disabled:opacity-50"><LogIn size={16} /> Stämpla in utan att välja (välj senare)</button>
+        </div>
+      )}
+
+      {open && (
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+          {open.entry_type === "work" ? (
+            <>
+              <button type="button" disabled={busy} onClick={() => setSwitching(true)} className={`${big} bg-emerald-600 text-white hover:bg-emerald-700`}><Repeat size={20} /> {currentLabel ? "Byt aktivitet" : "Välj aktivitet"}</button>
+              <button type="button" disabled={busy} onClick={() => run("break")} className={`${big} bg-amber-500 text-white hover:bg-amber-600`}><Coffee size={20} /> Rast</button>
+              <button type="button" disabled={busy} onClick={() => run("lunch")} className={`${big} bg-amber-500 text-white hover:bg-amber-600`}><Utensils size={20} /> Lunch</button>
+            </>
+          ) : (
             <button type="button" disabled={busy} onClick={() => run("resume")} className={`${big} bg-emerald-600 text-white hover:bg-emerald-700`}><Play size={20} /> Tillbaka i arbete</button>
-            <button type="button" disabled={busy} onClick={() => run("clockout")} className={`${big} bg-red-600 text-white hover:bg-red-700`}><LogOut size={20} /> Stämpla ut</button>
-          </>
-        )}
-      </div>
+          )}
+          <button type="button" disabled={busy} onClick={() => run("clockout")} className={`${big} bg-red-600 text-white hover:bg-red-700`}><LogOut size={20} /> Stämpla ut</button>
+        </div>
+      )}
       <input className={`${inputClass} mt-3`} placeholder="Kommentar till stämplingen (valfri)" value={comment} onChange={(e) => setComment(e.target.value)} />
       {error && <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{error}</p>}
-      <p className="mt-3 text-xs text-slate-400">Detta är din arbetstid för lön. Debiterbar tid mot kund registreras separat på projektet och påverkas inte av stämplingen.</p>
+      <p className="mt-3 text-xs text-slate-400">Din arbetstid för lön är tiden du är instämplad. Aktiviteten visar vad tiden gick till. Rapportera uppdrag (timmar, sträcka) för fakturering under Mina dagar.</p>
+      <Modal open={switching} onClose={() => !busy && setSwitching(false)} title="Byt aktivitet">
+        <ActivityPicker onPick={(target) => void pick(target)} busy={busy} projectLabel="Byt till uppdraget" />
+      </Modal>
     </Panel>
   );
 }
@@ -140,8 +172,6 @@ function EntriesByDay({ entries, canEdit, onAdd, onEdit, onDelete }: { entries: 
 function MyWork() {
   const att = useAttendance();
   const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<AttendanceEntry | null>(null);
-  const [deleting, setDeleting] = useState<AttendanceEntry | null>(null);
   const myCorrections = att.state.corrections.filter((c) => c.user_id === att.actor?.id).slice(0, 5);
   const myAudit = att.state.audit.filter((a) => a.user_id === att.actor?.id).sort((a, b) => b.changed_at.localeCompare(a.changed_at)).slice(0, 8);
 
@@ -149,11 +179,10 @@ function MyWork() {
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
       <div className="space-y-6 lg:col-span-2">
         <ClockPanel />
-        <AssignmentsPanel />
         <Totals entries={att.myEntries} />
       </div>
       <div className="space-y-6 lg:col-span-3">
-        <EntriesByDay entries={att.myEntries} canEdit onAdd={() => setAdding(true)} onEdit={setEditing} onDelete={setDeleting} />
+        <MyDays entries={att.myEntries} onRequestCorrection={() => setAdding(true)} />
         {myCorrections.length > 0 && (
           <Panel title="Mina rättelsebegäranden">
             <ul className="space-y-2 text-sm">
@@ -166,18 +195,10 @@ function MyWork() {
         {myAudit.length > 0 && <AuditList rows={myAudit} />}
       </div>
       {adding && (
-        <EntryModal open title="Lägg in missad stämpling" initial={null} allowRequest onClose={() => setAdding(false)}
+        <EntryModal open title="Begär rättelse av tid" initial={null} allowRequest onClose={() => setAdding(false)}
           onSave={(v) => att.addEntries([{ id: v.id, type: v.type, start: v.start, end: v.end, comment: v.comment }], null, v.reason)}
           onRequest={(v) => att.requestCorrection({ id: v.id, action: "add", entryId: null, type: v.type, start: v.start, end: v.end, reason: v.reason })} />
       )}
-      {editing && (
-        <EntryModal open title="Ändra pass" initial={editing} allowRequest onClose={() => setEditing(null)}
-          onSave={(v) => att.changeEntry(editing.id, { type: v.type, start: v.start, end: v.end, comment: v.comment }, v.reason)}
-          onRequest={(v) => att.requestCorrection({ id: v.id, action: "change", entryId: editing.id, type: v.type, start: v.start, end: v.end, reason: v.reason })} />
-      )}
-      <ReasonModal open={Boolean(deleting)} title="Ta bort pass" confirmLabel="Ta bort" onClose={() => setDeleting(null)} onConfirm={(reason) => att.deleteEntry(deleting!.id, reason)}>
-        {deleting && <p className="text-sm text-slate-600">{dayLabel(localDateKey(deleting.start_time))} {timeRange(deleting)}. Borttagningen sparas i ändringsloggen.</p>}
-      </ReasonModal>
     </div>
   );
 }
@@ -242,7 +263,7 @@ function Staff() {
       <Panel title="Personalens arbetstid">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
-            <thead><tr className="border-b border-border text-left text-xs text-slate-500"><th className="py-2">Namn</th><th>Status</th><th>Uppdrag</th><th className="text-right">Idag</th><th className="text-right">Vecka</th><th className="text-right">Månad</th></tr></thead>
+            <thead><tr className="border-b border-border text-left text-xs text-slate-500"><th className="py-2">Namn</th><th>Status</th><th>Aktivitet</th><th className="text-right">Idag</th><th className="text-right">Vecka</th><th className="text-right">Månad</th></tr></thead>
             <tbody>
               {people.map((p) => {
                 const list = entriesOf(p.id);
@@ -251,7 +272,7 @@ function Staff() {
                   <tr key={p.id} className={`cursor-pointer border-b border-border hover:bg-slate-50 ${selected === p.id ? "bg-orange-50" : ""}`} onClick={() => setSelected(p.id)}>
                     <td className="py-2 font-medium text-slate-800">{p.full_name}</td>
                     <td>{open ? <span className="text-emerald-600">{open.entry_type === "work" ? `Instämplad ${localTimeKey(open.start_time)}` : `På ${ENTRY_TYPE_LABELS[open.entry_type].toLowerCase()}`}</span> : <span className="text-slate-400">Ej instämplad</span>}</td>
-                    <td className="max-w-48 truncate text-xs text-slate-600">{[...sessions.mine, ...sessions.others].filter((s) => s.user_id === p.id).map((s) => projects.find((x) => x.id === s.project_id)?.project_number ?? "").join(", ") || "–"}</td>
+                    <td className="max-w-48 truncate text-xs text-slate-600">{sessions.open.filter((s) => s.user_id === p.id).map((s) => activityLabel(targetOfSession(s), projects, sessions.categories)).join(", ") || "–"}</td>
                     <td className="text-right">{hm(workedMinutes(list, today, today, now))}</td>
                     <td className="text-right">{hm(workedMinutes(list, b.weekStart, b.weekEnd, now))}</td>
                     <td className="text-right">{hm(workedMinutes(list, b.monthStart, b.monthEnd, now))}</td>

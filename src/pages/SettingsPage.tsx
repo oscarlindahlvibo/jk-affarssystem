@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { Calculator, Users, Wallet } from "lucide-react";
+import { Calculator, ListChecks, Users, Wallet } from "lucide-react";
 import { Panel } from "../components/ui/Panel";
 import { useStore } from "../data/store";
 import { PROJECT_STATUSES, ROLE_LABELS, USER_STATUS_LABELS } from "../types";
@@ -37,6 +37,20 @@ export function SettingsPage() {
               <div className="text-sm font-medium text-slate-800">Lön och arbetstid</div>
               <p className="mt-1 text-xs text-slate-500">
                 Scheman, övertidsregler och lönekoder för löneunderlaget.
+              </p>
+            </div>
+          </Link>
+          <Link
+            to="/installningar/aktiviteter"
+            className="flex items-start gap-3 rounded-lg border border-border p-4 transition hover:border-orange-200 hover:bg-orange-50/60"
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-violet-100 text-violet-700">
+              <ListChecks size={18} />
+            </div>
+            <div>
+              <div className="text-sm font-medium text-slate-800">Aktiviteter på stämpelklockan</div>
+              <p className="mt-1 text-xs text-slate-500">
+                Kategorier som Kontor, Lager och Utbildning som personalen kan stämpla på förutom uppdrag.
               </p>
             </div>
           </Link>
