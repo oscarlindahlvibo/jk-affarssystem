@@ -59,24 +59,24 @@ function DayDetail({ userId, period, onClose }: { userId: string; period: Payrol
   }
 
   return (
-    <Modal open onClose={onClose} title={`${profiles.find((p) => p.id === userId)?.full_name ?? ""} · ${period.name}`} wide>
+    <Modal open onClose={onClose} title={`${profiles.find((p) => p.id === userId)?.full_name ?? ""} · ${period.name}`} wide="xl">
       <p className="mb-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
         {locked ? "Visar den attesterade, låsta beräkningen." : "Preliminär beräkning från aktuella stämplingar. Den kan ändras tills perioden attesteras."} Fakturerbar kundtid ingår inte här.
       </p>
       {!live.hasTerms && <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">Schema och regler saknas för personen. Ställ in dem under Inställningar → Lön.</p>}
       <div className="overflow-x-auto">
-        <table className="w-full text-xs">
-          <thead><tr className="border-b border-border text-left text-slate-500"><th className="py-1.5">Datum</th><th>Dagtyp</th><th className="text-right">Schema</th><th className="text-right">Arbetat</th><th className="text-right">Rast</th><th className="text-right">Ordinarie</th><th className="text-right">OB</th><th className="text-right">Övertid</th><th className="text-right">Frånvaro</th><th>Anm.</th></tr></thead>
+        <table className="w-full min-w-[820px] text-xs [&_td]:px-2 [&_th]:px-2 [&_td]:py-1.5">
+          <thead><tr className="border-b border-border text-left text-slate-500"><th className="py-1.5 whitespace-nowrap">Datum</th><th className="text-left">Dagtyp</th><th className="whitespace-nowrap text-right">Schema</th><th className="whitespace-nowrap text-right">Arbetat</th><th className="whitespace-nowrap text-right">Rast</th><th className="whitespace-nowrap text-right">Ordinarie</th><th className="whitespace-nowrap text-right">OB</th><th className="whitespace-nowrap text-right">Övertid</th><th className="whitespace-nowrap text-right">Frånvaro</th><th className="text-left">Anm.</th></tr></thead>
           <tbody>
             {days.filter((d) => d.workedMinutes || d.scheduledMinutes || sum(d.absence) || d.notes.length).map((d) => (
               <tr key={d.date} className="border-b border-border align-top">
                 <td className="py-1.5 whitespace-nowrap">{d.date}</td>
-                <td>{{ weekday: "Vardag", saturday: "Lördag", sunday: "Söndag", holiday: d.holidayName ?? "Helgdag", holiday_eve: d.holidayName ? `${d.holidayName} (afton)` : "Helgdagsafton" }[d.dayType]}</td>
-                <td className="text-right">{hm(d.scheduledMinutes)}</td>
-                <td className="text-right">{hm(d.workedMinutes)}</td>
-                <td className="text-right">{hm(d.breakMinutes)}</td>
-                <td className="text-right">{hm(d.ordinaryMinutes)}</td>
-                <td className="text-right">{d.obMinutes ? hm(d.obMinutes) : "–"}</td>
+                <td className="whitespace-nowrap">{{ weekday: "Vardag", saturday: "Lördag", sunday: "Söndag", holiday: d.holidayName ?? "Helgdag", holiday_eve: d.holidayName ? `${d.holidayName} (afton)` : "Helgdagsafton" }[d.dayType]}</td>
+                <td className="whitespace-nowrap text-right">{hm(d.scheduledMinutes)}</td>
+                <td className="whitespace-nowrap text-right">{hm(d.workedMinutes)}</td>
+                <td className="whitespace-nowrap text-right">{hm(d.breakMinutes)}</td>
+                <td className="whitespace-nowrap text-right">{hm(d.ordinaryMinutes)}</td>
+                <td className="whitespace-nowrap text-right">{d.obMinutes ? hm(d.obMinutes) : "–"}</td>
                 <td className="text-right">{Object.entries(d.overtime).filter(([, m]) => m).map(([k, m]) => `${labels.get(k) ?? k} ${hm(m)}`).join(", ") || "–"}</td>
                 <td className="text-right">{Object.entries(d.absence).filter(([, m]) => m).map(([k, m]) => `${labels.get(k) ?? k} ${hm(m)}`).join(", ") || "–"}</td>
                 <td className="text-slate-500">{d.notes.join(" ")}</td>
