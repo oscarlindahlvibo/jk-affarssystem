@@ -30,6 +30,8 @@ import { ProjectPrint } from "./pages/ProjectPrint";
 import { CustomerPortalPage } from "./pages/CustomerPortalPage";
 import { CarrierPortalPage } from "./pages/CarrierPortalPage";
 import { FreightCalculatorSettingsPage } from "./pages/FreightCalculatorSettingsPage";
+import { FreightCalculatorPage } from "./pages/FreightCalculatorPage";
+import { CraneCalculatorPage } from "./pages/CraneCalculatorPage";
 import { ContactSubmissionsPage } from "./pages/ContactSubmissionsPage";
 import { SetPasswordPage } from "./pages/SetPasswordPage";
 import { DocumentViewerPage } from "./pages/DocumentViewerPage";
@@ -119,7 +121,8 @@ function AppRoutes() {
           <Route path="/importera" element={<ImportPage />} />
           <Route path="/importera-order" element={<OrderImportPage />} />
           <Route path="/personal" element={<RequireAdmin><PersonnelPage /></RequireAdmin>} />
-          <Route path="/raknesnurra" element={<Navigate to="/installningar/raknesnurra" replace />} />
+          <Route path="/raknesnurra" element={<FreightCalculatorPage />} />
+          <Route path="/krankalkylator" element={<CraneCalculatorPage />} />
           <Route path="/installningar" element={<RequireAdmin><SettingsPage /></RequireAdmin>} />
           <Route path="/installningar/aktiviteter" element={<RequireAdmin><ActivitySettingsPage /></RequireAdmin>} />
           <Route path="/installningar/raknesnurra" element={<RequireAdmin><FreightCalculatorSettingsPage /></RequireAdmin>} />

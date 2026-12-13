@@ -1,10 +1,20 @@
-import { History, RotateCcw, Save } from "lucide-react";
+import { History, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useStore } from "../data/store";
 import { Button } from "../components/ui/Button";
 import { Field, inputClass } from "../components/ui/Field";
 import { Panel } from "../components/ui/Panel";
-import { DEFAULT_FREIGHT_CALCULATOR_CONFIG, type FreightCalculatorConfig } from "../lib/freightCalculator";
+import { NordicZoneMap } from "../components/calculator/NordicZoneMap";
+import { NORDIC_REGIONS } from "../lib/nordicMapData";
+import { DEFAULT_CRANE_CHART } from "../lib/craneChart";
+import {
+  craneRangeLabel,
+  DEFAULT_FREIGHT_CALCULATOR_CONFIG,
+  isServiceCategory,
+  type FreightCalculatorConfig,
+  type FreightCountry,
+  type FreightZone,
+} from "../lib/freightCalculator";
 
 function toNumber(value: string): number {
   const parsed = Number(value.replace(",", "."));
@@ -41,7 +51,11 @@ export function FreightCalculatorSettingsPage() {
   const [saved, setSaved] = useState<string | null>(null);
 
   function save() {
-    const entry = updateFreightCalculatorConfig(draft);
+    const next: FreightCalculatorConfig = {
+      ...draft,
+      cranes: draft.cranes.map((crane, index) => ({ ...crane, rangeLabel: craneRangeLabel(draft.cranes, index) })),
+    };
+    const entry = updateFreightCalculatorConfig(next);
     setSaved(entry ? `Sparat. ${valueCountText(entry.changes.length)} loggades.` : "Inga ändringar att spara.");
     window.setTimeout(() => setSaved(null), 2500);
   }
@@ -58,6 +72,80 @@ export function FreightCalculatorSettingsPage() {
       ...prev,
       cranes: prev.cranes.map((crane, i) => (i === index ? { ...crane, ...patch } : crane)),
     }));
+  }
+
+  function addCategory() {
+    setDraft((prev) => {
+      const id = Math.max(0, ...prev.categories.map((category) => category.id)) + 1;
+      const template = prev.categories.find((category) => !isServiceCategory(category));
+      return {
+        ...prev,
+        categories: [
+          ...prev.categories,
+          {
+            id, name: "Ny fordonskategori", image: template?.image ?? "", kind: "vehicle", wideLoadSurcharge: false,
+            maxWeightKg: 30000, maxHeightMm: 4120, maxLengthMm: 12000, maxWidthMm: 4500, weightBufferKg: 2000, craneWeightBufferKg: 2000,
+            vtlWeightThresholdKg: null, permitWidthMm: 3500, permitWeightKg: 30000, routeHeightMm: 4120, routeWidthMm: 4100,
+            pricePer10Km: 0, fixedUnder200Km: 0, fixedSurcharge: 0, routeCheckPer10Km: 190, routeCheckUnder200Km: 13500,
+          },
+        ],
+      };
+    });
+  }
+
+  function removeCategory(id: number) {
+    setDraft((prev) => ({ ...prev, categories: prev.categories.filter((category) => category.id !== id) }));
+  }
+
+  function addCrane() {
+    setDraft((prev) => {
+      const last = [...prev.cranes].sort((a, b) => a.minWeightKg - b.minWeightKg).at(-1);
+      return { ...prev, cranes: [...prev.cranes, { minWeightKg: (last?.minWeightKg ?? 0) + 5000, rangeLabel: "", crane: "Ny kran", cost: 0, establishmentNorthCost: last?.establishmentNorthCost ?? 0 }] };
+    });
+  }
+
+  function removeCrane(index: number) {
+    setDraft((prev) => ({ ...prev, cranes: prev.cranes.filter((_, i) => i !== index) }));
+  }
+
+  function updateZone(id: string, patch: Partial<FreightZone>) {
+    setDraft((prev) => ({ ...prev, zones: prev.zones.map((zone) => (zone.id === id ? { ...zone, ...patch } : zone)) }));
+  }
+
+  function addZone(country: FreightCountry) {
+    setDraft((prev) => ({ ...prev, zones: [...prev.zones, { id: `zon-${crypto.randomUUID().slice(0, 8)}`, country, name: "Ny zon", regions: [], cost: null }] }));
+  }
+
+  function removeZone(id: string) {
+    setDraft((prev) => ({ ...prev, zones: prev.zones.filter((zone) => zone.id !== id) }));
+  }
+
+  const chart = draft.craneChart ?? DEFAULT_CRANE_CHART;
+
+  function updateChartCell(row: number, col: number, value: number) {
+    setDraft((prev) => {
+      const current = prev.craneChart ?? DEFAULT_CRANE_CHART;
+      return { ...prev, craneChart: { ...current, rows: current.rows.map((r, i) => (i === row ? r.map((cell, j) => (j === col ? value : cell)) : r)) } };
+    });
+  }
+
+  const [mapZoneId, setMapZoneId] = useState<string | null>(null);
+
+  // Klick på ett län i kartan: länet flyttas till zonen som redigeras (eller tas bort från den om det redan ingår).
+  function assignRegion(regionKey: string) {
+    if (!mapZoneId) return;
+    setDraft((prev) => {
+      const target = prev.zones.find((zone) => zone.id === mapZoneId);
+      if (!target) return prev;
+      const already = target.regions.includes(regionKey);
+      return {
+        ...prev,
+        zones: prev.zones.map((zone) => {
+          if (zone.id === mapZoneId) return { ...zone, regions: already ? zone.regions.filter((key) => key !== regionKey) : [...zone.regions, regionKey] };
+          return already ? zone : { ...zone, regions: zone.regions.filter((key) => key !== regionKey) };
+        }),
+      };
+    });
   }
 
   return (
@@ -119,9 +207,12 @@ export function FreightCalculatorSettingsPage() {
         </div>
       </Panel>
 
-      <Panel title="Fordonskategorier och tjänster">
+      <Panel
+        title="Fordonskategorier och tjänster"
+        action={<Button variant="secondary" onClick={addCategory}><Plus size={14} /> Ny fordonskategori</Button>}
+      >
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1100px] text-left text-sm">
+          <table className="w-full min-w-[1150px] text-left text-sm">
             <thead className="border-b border-border bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
               <tr>
                 <th className="px-3 py-2">Kategori</th>
@@ -132,13 +223,14 @@ export function FreightCalculatorSettingsPage() {
                 <th className="px-3 py-2">Fast tillägg</th>
                 <th className="px-3 py-2">Vägrekning/mil</th>
                 <th className="px-3 py-2">Vägrek under 20 mil</th>
+                <th className="px-3 py-2"><span className="sr-only">Ta bort</span></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {draft.categories.map((category) => (
                 <tr key={category.id}>
                   <td className="px-3 py-2">
-                    <div className="font-medium text-slate-800">Kategori {category.id}</div>
+                    <div className="font-medium text-slate-800">Kategori {category.id}{isServiceCategory(category) ? " (tjänst)" : ""}</div>
                     <input className={`${inputClass} mt-1`} value={category.name} onChange={(e) => updateCategory(category.id, { name: e.target.value })} />
                   </td>
                   <td className="px-3 py-2">{category.maxWeightKg === null ? "–" : numberInput(category.maxWeightKg, (value) => updateCategory(category.id, { maxWeightKg: value }))}</td>
@@ -154,6 +246,18 @@ export function FreightCalculatorSettingsPage() {
                   <td className="px-3 py-2">{numberInput(category.fixedSurcharge, (value) => updateCategory(category.id, { fixedSurcharge: value }))}</td>
                   <td className="px-3 py-2">{numberInput(category.routeCheckPer10Km, (value) => updateCategory(category.id, { routeCheckPer10Km: value }))}</td>
                   <td className="px-3 py-2">{numberInput(category.routeCheckUnder200Km, (value) => updateCategory(category.id, { routeCheckUnder200Km: value }))}</td>
+                  <td className="px-3 py-2">
+                    {category.id !== 10 && category.id !== 11 && (
+                      <button
+                        type="button"
+                        aria-label={`Ta bort ${category.name}`}
+                        className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                        onClick={() => { if (window.confirm(`Ta bort ${category.name}?`)) removeCategory(category.id); }}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -161,25 +265,145 @@ export function FreightCalculatorSettingsPage() {
         </div>
       </Panel>
 
-      <Panel title="Mobilkranar">
+      <Panel title="Mobilkranar" action={<Button variant="secondary" onClick={addCrane}><Plus size={14} /> Ny kran</Button>}>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {draft.cranes.map((crane, index) => (
-            <div key={`${crane.minWeightKg}-${index}`} className="rounded-lg border border-border p-3">
-              <div className="mb-2 text-sm font-medium text-slate-800">{crane.rangeLabel}</div>
+            <div key={index} className="rounded-lg border border-border p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="text-sm font-medium text-slate-800">
+                  {crane.crane || "Kran"} · {craneRangeLabel(draft.cranes, index)} kg
+                </div>
+                <button
+                  type="button"
+                  aria-label={`Ta bort ${crane.crane}`}
+                  className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                  onClick={() => { if (window.confirm(`Ta bort ${crane.crane}?`)) removeCrane(index); }}
+                >
+                  <Trash2 size={15} />
+                </button>
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 <Field label="Kran">
                   <input className={inputClass} value={crane.crane} onChange={(e) => updateCrane(index, { crane: e.target.value })} />
                 </Field>
+                <Field label="Gäller från vikt">
+                  {numberInput(crane.minWeightKg, (value) => updateCrane(index, { minWeightKg: value }), "kg")}
+                </Field>
                 <Field label="Lossningskostnad">
-                  {numberInput(crane.cost, (value) => updateCrane(index, { cost: value }))}
+                  {numberInput(crane.cost, (value) => updateCrane(index, { cost: value }), "kr")}
                 </Field>
                 <Field label="Etablering norr">
-                  {numberInput(crane.establishmentNorthCost, (value) => updateCrane(index, { establishmentNorthCost: value }))}
+                  {numberInput(crane.establishmentNorthCost, (value) => updateCrane(index, { establishmentNorthCost: value }), "kr")}
                 </Field>
               </div>
             </div>
           ))}
         </div>
+        <p className="mt-3 text-xs text-slate-500">Viktintervallet räknas fram av brytpunkterna: en kran gäller från sin vikt till nästa krans brytpunkt.</p>
+      </Panel>
+
+      <Panel title="Leveranszoner utanför Sverige">
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
+          <div className="space-y-5">
+            {(["Sverige", "Danmark", "Finland", "Norge"] as const).map((country) => (
+              <div key={country}>
+                <div className="mb-2 flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-slate-700">{country}</h3>
+                  <button type="button" className="inline-flex items-center gap-1 text-xs font-medium text-orange-600 hover:text-orange-700" onClick={() => addZone(country)}>
+                    <Plus size={13} /> Lägg till zon
+                  </button>
+                </div>
+                <div className="space-y-2">
+                  {draft.zones.filter((zone) => zone.country === country).map((zone) => (
+                    <div key={zone.id} className={`grid grid-cols-1 items-end gap-2 rounded-lg border p-2 sm:grid-cols-[minmax(0,1fr)_7rem_8rem_auto] ${mapZoneId === zone.id ? "border-orange-400 bg-orange-50" : "border-border"}`}>
+                      <Field label="Namn">
+                        <input className={inputClass} value={zone.name} onChange={(e) => updateZone(zone.id, { name: e.target.value })} />
+                      </Field>
+                      <Field label="Tillägg (kr)">
+                        <input
+                          inputMode="decimal"
+                          className={inputClass}
+                          placeholder="Pris saknas"
+                          value={zone.cost ?? ""}
+                          onChange={(e) => updateZone(zone.id, { cost: e.target.value.trim() === "" ? null : toNumber(e.target.value) })}
+                        />
+                      </Field>
+                      <Field label="Områden på kartan">
+                        <button
+                          type="button"
+                          className={`${inputClass} text-left ${mapZoneId === zone.id ? "border-orange-400 bg-orange-50 font-medium text-orange-700" : ""}`}
+                          onClick={() => setMapZoneId(mapZoneId === zone.id ? null : zone.id)}
+                        >
+                          {mapZoneId === zone.id ? "Klar" : `Ändra (${zone.regions.length})`}
+                        </button>
+                      </Field>
+                      <button
+                        type="button"
+                        aria-label={`Ta bort zon ${zone.name}`}
+                        className="mb-1 rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                        onClick={() => { if (window.confirm(`Ta bort zonen ${zone.name}?`)) removeZone(zone.id); }}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+            {(() => {
+              const placed = new Set(draft.zones.flatMap((zone) => zone.regions));
+              const free = Object.entries(NORDIC_REGIONS).filter(([key]) => !placed.has(key)).map(([, region]) => region.label);
+              return free.length > 0 ? <p className="text-xs text-slate-500">Län utan zon (kan inte väljas vid beräkning): {free.join(", ")}.</p> : null;
+            })()}
+            <p className="text-xs text-slate-500">
+              Zoner utan pris ger en varning i räknesnurran tills priset är ifyllt. Zonindelningen i Norge är ett förslag och kan döpas om och prissättas fritt.
+            </p>
+          </div>
+          <div>
+            <NordicZoneMap zones={draft.zones} selectedId={mapZoneId} onSelect={setMapZoneId} editingZoneId={mapZoneId} onAssign={mapZoneId ? assignRegion : undefined} />
+            <p className="mt-2 text-center text-xs text-slate-500">{mapZoneId ? `Du ändrar ${draft.zones.find((zone) => zone.id === mapZoneId)?.name ?? "zonen"}: klicka på ett län för att lägga till eller ta bort det. Län som ligger i en annan zon flyttas hit.` : "Klicka på Ändra vid en zon och sedan på länen i kartan för att bestämma vad som ingår i zonen."}</p>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel title="Krankalkylator – lyfttabell">
+        <p className="mb-3 text-sm text-slate-600">
+          Kranstorlek (ton) som krävs för en viss lyftvikt (rader) på ett visst avstånd (kolumner). Startvärdena är hämtade från Havators publika krankalkylator och är vägledande: justera dem efter era egna kranars lyfttabeller.
+        </p>
+        <details>
+          <summary className="cursor-pointer text-sm font-medium text-orange-600">Visa och ändra tabellen ({chart.rows.length} ton × {chart.maxRadiusM - chart.minRadiusM + 1} avstånd)</summary>
+          <div className="mt-3 max-h-[28rem] overflow-auto rounded-lg border border-border">
+            <table className="text-center text-xs">
+              <thead className="sticky top-0 bg-slate-50 text-slate-500">
+                <tr>
+                  <th className="px-2 py-1.5 text-left font-medium">Ton \ m</th>
+                  {Array.from({ length: chart.maxRadiusM - chart.minRadiusM + 1 }, (_, j) => <th key={j} className="px-1 py-1.5 font-medium">{chart.minRadiusM + j}</th>)}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {chart.rows.map((row, i) => (
+                  <tr key={i}>
+                    <td className="bg-slate-50 px-2 py-1 text-left font-medium text-slate-600">{i + 1}</td>
+                    {row.map((cell, j) => (
+                      <td key={j} className="px-0.5 py-0.5">
+                        <input
+                          inputMode="numeric"
+                          aria-label={`${i + 1} ton, ${chart.minRadiusM + j} meter`}
+                          className="w-12 rounded border border-border px-1 py-1 text-center"
+                          value={cell}
+                          onChange={(e) => updateChartCell(i, j, toNumber(e.target.value))}
+                        />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <button type="button" className="mt-2 text-xs text-slate-500 hover:text-slate-700" onClick={() => setDraft((prev) => ({ ...prev, craneChart: DEFAULT_CRANE_CHART }))}>
+            Återställ tabellen till startvärdena
+          </button>
+        </details>
       </Panel>
 
       <Panel
@@ -240,6 +464,4 @@ const EXTRA_LABELS: Record<string, string> = {
   siteInspection: "Besiktning av site",
   siteDelivery: "Leverans på site",
   permit: "Dispenskostnader",
-  denmarkZealand: "Danmark, Själland",
-  denmarkJutlandFunen: "Danmark, Jylland/Fyn",
 };

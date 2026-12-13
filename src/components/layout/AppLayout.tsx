@@ -25,6 +25,7 @@ const TITLE_BY_PATH: { pattern: string; title: string }[] = [
   { pattern: "/importera-order", title: "Importera order" },
   { pattern: "/personal", title: "Personal" },
   { pattern: "/raknesnurra", title: "Räknesnurra" },
+  { pattern: "/krankalkylator", title: "Krankalkylator" },
   { pattern: "/installningar/raknesnurra", title: "Räknesnurra" },
   { pattern: "/installningar", title: "Inställningar" },
 ];

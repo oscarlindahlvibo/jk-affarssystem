@@ -2,6 +2,10 @@ export interface FreightCategory {
   id: number;
   name: string;
   image: string;
+  /** "vehicle" = ekipage som kan väljas för lasten, "service" = följebil/VTL. Saknas fältet avgör id (1–8 fordon, 10+ tjänst). */
+  kind?: "vehicle" | "service";
+  /** Påslag för bred last. Saknas fältet gäller det kategori 1–5. */
+  wideLoadSurcharge?: boolean;
   maxWeightKg: number | null;
   maxHeightMm: number | null;
   maxLengthMm: number | null;
@@ -28,6 +32,23 @@ export interface CranePrice {
   establishmentNorthCost: number;
 }
 
+import { DEFAULT_CRANE_CHART, type CraneChart } from "./craneChart";
+import { NORDIC_REGIONS } from "./nordicMapData";
+
+const regionKeys = (prefix: string) => Object.keys(NORDIC_REGIONS).filter((key) => key.startsWith(prefix));
+
+export type FreightCountry = "Sverige" | "Danmark" | "Finland" | "Norge";
+
+export interface FreightZone {
+  id: string;
+  country: FreightCountry;
+  name: string;
+  /** Områden (län/regioner) på kartan som ingår i zonen, se NORDIC_REGIONS. Tom lista = syns bara i listan. */
+  regions: string[];
+  /** Tillägg i kronor för leverans till zonen. null = pris saknas. */
+  cost: number | null;
+}
+
 export interface FreightCalculatorConfig {
   dmt: number;
   margin: number;
@@ -42,9 +63,9 @@ export interface FreightCalculatorConfig {
     siteInspection: number;
     siteDelivery: number;
     permit: number;
-    denmarkZealand: number;
-    denmarkJutlandFunen: number;
   };
+  zones: FreightZone[];
+  craneChart?: CraneChart;
   categories: FreightCategory[];
   cranes: CranePrice[];
 }
@@ -77,8 +98,7 @@ export interface FreightCalculationInput {
   siteInspection: boolean;
   siteDelivery: boolean;
   establishmentNorth: boolean;
-  denmarkZealand: boolean;
-  denmarkJutlandFunen: boolean;
+  zoneId?: string | null;
 }
 
 export interface FreightCostLine {
@@ -100,6 +120,8 @@ export interface FreightCalculationResult {
   };
   crane: CranePrice | null;
   lines: FreightCostLine[];
+  zone: FreightZone | null;
+  zoneWarning: string | null;
   total: number;
 }
 
@@ -117,9 +139,17 @@ export const DEFAULT_FREIGHT_CALCULATOR_CONFIG: FreightCalculatorConfig = {
     siteInspection: 7000,
     siteDelivery: 7000,
     permit: 1800,
-    denmarkZealand: 2500,
-    denmarkJutlandFunen: 5500,
   },
+  zones: [
+    { id: "se", country: "Sverige", name: "Sverige", regions: regionKeys("se-"), cost: 0 },
+    { id: "dk-sjalland", country: "Danmark", name: "Själland", regions: ["dk-hovedstaden", "dk-sjaelland"], cost: 2500 },
+    { id: "dk-jylland", country: "Danmark", name: "Jylland/Fyn", regions: ["dk-syddanmark", "dk-midtjylland", "dk-nordjylland"], cost: 5500 },
+    { id: "fi", country: "Finland", name: "Finland", regions: regionKeys("fi-"), cost: null },
+    { id: "no-1", country: "Norge", name: "Zon 1 – Sydöstra Norge", regions: ["no-oslo", "no-akershus", "no-ostfold", "no-buskerud", "no-vestfold", "no-telemark", "no-hedmark", "no-oppland"], cost: null },
+    { id: "no-2", country: "Norge", name: "Zon 2 – Sydvästra Norge", regions: ["no-sogn-og-fjordane", "no-hordaland", "no-rogaland", "no-vest-agder", "no-aust-agder"], cost: null },
+    { id: "no-3", country: "Norge", name: "Zon 3 – Mellannorge", regions: ["no-nord-trondelag", "no-sor-trondelag", "no-more-og-romsdal"], cost: null },
+    { id: "no-4", country: "Norge", name: "Zon 4 – Norra Norge", regions: ["no-finnmark", "no-troms", "no-nordland"], cost: null },
+  ],
   categories: [
     { id: 1, name: "2 axl låglastare", image: "/calculator/image2.png", maxWeightKg: 20000, maxHeightMm: 4120, maxLengthMm: 11000, maxWidthMm: 4500, weightBufferKg: 2000, craneWeightBufferKg: 2000, vtlWeightThresholdKg: null, permitWidthMm: 3500, permitWeightKg: 30000, routeHeightMm: 4120, routeWidthMm: 4100, pricePer10Km: 480, fixedUnder200Km: 14000, fixedSurcharge: 0, routeCheckPer10Km: 190, routeCheckUnder200Km: 13500 },
     { id: 2, name: "3 axl låglastare", image: "/calculator/image3.png", maxWeightKg: 36000, maxHeightMm: 4120, maxLengthMm: 11000, maxWidthMm: 4500, weightBufferKg: 2000, craneWeightBufferKg: 2000, vtlWeightThresholdKg: 33000, permitWidthMm: 3500, permitWeightKg: 30000, routeHeightMm: 4120, routeWidthMm: 4100, pricePer10Km: 520, fixedUnder200Km: 16000, fixedSurcharge: 0, routeCheckPer10Km: 190, routeCheckUnder200Km: 13500 },
@@ -214,8 +244,6 @@ const EXTRA_COST_LABELS: Array<[keyof FreightCalculatorConfig["extraCosts"], str
   ["siteInspection", "Besiktning av site"],
   ["siteDelivery", "Leverans på site"],
   ["permit", "Dispenskostnader"],
-  ["denmarkZealand", "Danmark, Själland"],
-  ["denmarkJutlandFunen", "Danmark, Jylland/Fyn"],
 ];
 
 const CATEGORY_CHANGE_LABELS: Array<[keyof FreightCategory, string]> = [
@@ -246,6 +274,65 @@ const CRANE_CHANGE_LABELS: Array<[keyof CranePrice, string]> = [
   ["establishmentNorthCost", "Etablering norr"],
 ];
 
+function validChart(chart: unknown): chart is CraneChart {
+  const candidate = chart as CraneChart | undefined;
+  return Boolean(
+    candidate && Array.isArray(candidate.rows) && candidate.rows.length > 0 && typeof candidate.minRadiusM === "number" && typeof candidate.maxRadiusM === "number" &&
+      candidate.rows.every((row) => Array.isArray(row) && row.length === candidate.maxRadiusM - candidate.minRadiusM + 1)
+  );
+}
+
+/** Läser en sparad konfiguration (kan vara från före zoner/egna kategorier) och fyller i det som saknas. */
+export function normalizeFreightConfig(raw: unknown): FreightCalculatorConfig {
+  const base = DEFAULT_FREIGHT_CALCULATOR_CONFIG;
+  if (!raw || typeof raw !== "object") return base;
+  const stored = raw as Partial<Omit<FreightCalculatorConfig, "extraCosts">> & { extraCosts?: Partial<Record<string, number>> };
+  const extra: Partial<Record<string, number>> = stored.extraCosts ?? {};
+  let zones = stored.zones;
+  if (Array.isArray(zones)) {
+    // Zoner sparade före länsindelningen hade bara en kartyta (region): ta över standardens län för den.
+    zones = zones.map((zone) => {
+      // Finland var tidigare ett enda område ("fi"); nu finns landskapen.
+      if (Array.isArray(zone.regions)) return zone.regions.includes("fi") ? { ...zone, regions: [...zone.regions.filter((key) => key !== "fi"), ...regionKeys("fi-")] } : zone;
+      const legacy = (zone as { region?: string }).region;
+      const fallback = base.zones.find((candidate) => candidate.id === zone.id || (legacy && candidate.id === legacy));
+      return { ...zone, regions: fallback?.regions ?? [] };
+    });
+  } else {
+    zones = base.zones.map((zone) => {
+      if (zone.id === "dk-sjalland" && typeof extra.denmarkZealand === "number") return { ...zone, cost: extra.denmarkZealand };
+      if (zone.id === "dk-jylland" && typeof extra.denmarkJutlandFunen === "number") return { ...zone, cost: extra.denmarkJutlandFunen };
+      return zone;
+    });
+  }
+  if (!zones.some((zone) => zone.regions.some((key) => key.startsWith("se-")))) {
+    zones = [base.zones[0], ...zones.filter((zone) => zone.id !== "se")];
+  }
+  return {
+    ...base,
+    ...stored,
+    extraCosts: {
+      cityVtlMobileCrane: extra.cityVtlMobileCrane ?? base.extraCosts.cityVtlMobileCrane,
+      siteInspection: extra.siteInspection ?? base.extraCosts.siteInspection,
+      siteDelivery: extra.siteDelivery ?? base.extraCosts.siteDelivery,
+      permit: extra.permit ?? base.extraCosts.permit,
+    },
+    zones,
+    craneChart: validChart(stored.craneChart) ? stored.craneChart : DEFAULT_CRANE_CHART,
+    categories: Array.isArray(stored.categories) && stored.categories.length > 0 ? stored.categories : base.categories,
+    cranes: Array.isArray(stored.cranes) && stored.cranes.length > 0 ? stored.cranes : base.cranes,
+  };
+}
+
+/** Kranarnas viktintervall skrivs ut från brytpunkterna så att det alltid stämmer när man lägger till eller ändrar en kran. */
+export function craneRangeLabel(cranes: CranePrice[], index: number): string {
+  const sorted = [...cranes].map((crane, i) => ({ crane, i })).sort((a, b) => a.crane.minWeightKg - b.crane.minWeightKg);
+  const position = sorted.findIndex((entry) => entry.i === index);
+  const current = cranes[index];
+  const next = sorted[position + 1]?.crane;
+  return next ? `${current.minWeightKg}-${next.minWeightKg - 1}` : `${current.minWeightKg}+`;
+}
+
 function addChange(
   changes: FreightCalculatorChange[],
   path: string,
@@ -266,7 +353,7 @@ export function collectFreightCalculatorChanges(
   for (const [key, label] of GLOBAL_CHANGE_LABELS) {
     const beforeValue = before[key];
     const afterValue = after[key];
-    if (typeof beforeValue !== "object" && typeof afterValue !== "object") {
+    if (typeof beforeValue === "number" && typeof afterValue === "number") {
       const isPercent = PERCENT_CHANGE_KEYS.has(key);
       addChange(
         changes,
@@ -293,7 +380,7 @@ export function collectFreightCalculatorChanges(
       const beforeValue = previous[key];
       const afterValue = category[key];
       if (typeof beforeValue !== "object" && typeof afterValue !== "object") {
-        addChange(changes, `categories.${category.id}.${key}`, `${category.name}: ${label}`, beforeValue, afterValue);
+        addChange(changes, `categories.${category.id}.${key}`, `${category.name}: ${label}`, beforeValue ?? null, afterValue ?? null);
       }
     }
   }
@@ -301,6 +388,28 @@ export function collectFreightCalculatorChanges(
     if (!after.categories.some((next) => next.id === category.id)) {
       addChange(changes, `categories.${category.id}`, `Kategori ${category.id}`, category.name, null);
     }
+  }
+
+  const beforeZones = new Map(before.zones.map((zone) => [zone.id, zone]));
+  for (const zone of after.zones) {
+    const previous = beforeZones.get(zone.id);
+    const title = `${zone.country}, ${zone.name}`;
+    if (!previous) {
+      addChange(changes, `zones.${zone.id}`, `Zon ${title}`, null, zone.cost);
+      continue;
+    }
+    addChange(changes, `zones.${zone.id}.name`, `Zon ${previous.country}: namn`, previous.name, zone.name);
+    addChange(changes, `zones.${zone.id}.regions`, `Zon ${title}: antal områden`, previous.regions.length, zone.regions.length);
+    addChange(changes, `zones.${zone.id}.cost`, `Zon ${title}: tillägg`, previous.cost, zone.cost);
+  }
+  for (const zone of before.zones) {
+    if (!after.zones.some((next) => next.id === zone.id)) addChange(changes, `zones.${zone.id}`, `Zon ${zone.country}, ${zone.name}`, zone.cost, null);
+  }
+
+  if (before.craneChart && after.craneChart) {
+    let cells = 0;
+    after.craneChart.rows.forEach((row, i) => row.forEach((value, j) => { if (before.craneChart?.rows[i]?.[j] !== value) cells += 1; }));
+    addChange(changes, "craneChart", "Krankalkylator: ändrade celler i lyfttabellen", 0, cells);
   }
 
   const maxCraneRows = Math.max(before.cranes.length, after.cranes.length);
@@ -325,6 +434,14 @@ export function collectFreightCalculatorChanges(
   return changes;
 }
 
+export function isServiceCategory(category: FreightCategory): boolean {
+  return category.kind ? category.kind === "service" : category.id >= 10;
+}
+
+function hasWideSurcharge(category: FreightCategory): boolean {
+  return category.wideLoadSurcharge ?? (!isServiceCategory(category) && category.id <= 5);
+}
+
 function withMargin(value: number, config: FreightCalculatorConfig) {
   return value * (1 + config.margin);
 }
@@ -335,12 +452,12 @@ function withDmtAndMargin(value: number, config: FreightCalculatorConfig) {
 
 function pricedTransport(category: FreightCategory, distanceKm: number, config: FreightCalculatorConfig, widthMm: number) {
   const distance10Km = distanceKm / 10;
-  const isService = category.id >= 10;
+  const isService = isServiceCategory(category);
   const per10Km = isService ? withMargin(category.pricePer10Km, config) : withDmtAndMargin(category.pricePer10Km, config);
   const fixedUnder200 = withMargin(category.fixedUnder200Km, config);
   const fixedSurcharge = isService ? withMargin(category.fixedSurcharge, config) : withDmtAndMargin(category.fixedSurcharge, config);
   const base = distance10Km < 20 ? fixedUnder200 + fixedSurcharge : distance10Km * per10Km + fixedSurcharge;
-  const wideIncrease = category.id <= 5 && widthMm > config.wideLoadThresholdMm ? 1 + config.wideLoadTransportIncrease : 1;
+  const wideIncrease = hasWideSurcharge(category) && widthMm > config.wideLoadThresholdMm ? 1 + config.wideLoadTransportIncrease : 1;
   return base * wideIncrease;
 }
 
@@ -352,7 +469,7 @@ function routeCheckCost(category: FreightCategory, input: FreightCalculationInpu
   const per10Km = withDmtAndMargin(category.routeCheckPer10Km, config);
   const fixedUnder200 = withMargin(category.routeCheckUnder200Km, config);
   const base = distance10Km < 20 ? fixedUnder200 : distance10Km * per10Km;
-  const wideIncrease = category.id <= 5 && input.widthMm > config.wideLoadThresholdMm ? 1 + config.wideLoadRouteCheckIncrease : 1;
+  const wideIncrease = hasWideSurcharge(category) && input.widthMm > config.wideLoadThresholdMm ? 1 + config.wideLoadRouteCheckIncrease : 1;
   return base * wideIncrease;
 }
 
@@ -365,7 +482,7 @@ function possibleReason(category: FreightCategory, input: FreightCalculationInpu
 }
 
 export function calculateFreight(input: FreightCalculationInput, config: FreightCalculatorConfig): FreightCalculationResult {
-  const vehicleCategories = config.categories.filter((category) => category.id <= 8);
+  const vehicleCategories = config.categories.filter((category) => !isServiceCategory(category));
   const vehicleCandidates = vehicleCategories.map((category) => {
     const reason = possibleReason(category, input);
     return {
@@ -417,8 +534,12 @@ export function calculateFreight(input: FreightCalculationInput, config: Freight
   if (input.siteDelivery) lines.push({ label: "Leverans på site", amount: withMargin(config.extraCosts.siteDelivery, config) });
   if (permit) lines.push({ label: "Dispens", amount: withMargin(config.extraCosts.permit, config) });
   if (crane) lines.push({ label: `Grundkostnad mobilkran (${crane.crane})`, amount: withMargin(crane.cost, config) });
-  if (input.denmarkZealand) lines.push({ label: "Leverans Danmark, Själland", amount: config.extraCosts.denmarkZealand });
-  if (input.denmarkJutlandFunen) lines.push({ label: "Leverans Danmark, Jylland/Fyn", amount: config.extraCosts.denmarkJutlandFunen });
+  const zone = input.zoneId ? config.zones.find((candidate) => candidate.id === input.zoneId) ?? null : null;
+  let zoneWarning: string | null = null;
+  if (zone) {
+    if (zone.cost === null) zoneWarning = `Pris för ${zone.country}, ${zone.name} är inte inlagt ännu – fyll i det under Inställningar → Räknesnurra.`;
+    else if (zone.cost > 0) lines.push({ label: `Leverans ${zone.country}, ${zone.name}`, amount: zone.cost });
+  }
   if (input.establishmentNorth && crane) lines.push({ label: "Etableringskostnad mobilkran", amount: withMargin(crane.establishmentNorthCost, config) });
 
   return {
@@ -429,6 +550,8 @@ export function calculateFreight(input: FreightCalculationInput, config: Freight
     requirements: { followVehicle, vtl, cityVtlMobileCrane: input.cityVtlMobileCrane, permit, routeCheck },
     crane,
     lines,
+    zone,
+    zoneWarning,
     total: lines.reduce((sum, line) => sum + line.amount, 0),
   };
 }

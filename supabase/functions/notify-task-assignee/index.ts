@@ -1,11 +1,9 @@
-import { mailConfigured, sendMail } from "../_shared/mail.ts";
 import { addInboxNotifications } from "../_shared/inbox.ts";
 import { sendUserPush } from "../_shared/webPush.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-const FROM_EMAIL = Deno.env.get("TASK_NOTIFICATION_FROM_EMAIL") ?? "system@utskick.jkprojekt.se";
 const APP_URL = "https://projekt.jkprojekt.se";
 const ALLOWED_ORIGINS = new Set([APP_URL, "http://127.0.0.1:5173", "http://localhost:5173"]);
 const MANAGER_ROLES = new Set(["admin", "projektledare"]);
@@ -31,14 +29,6 @@ async function rows(path: string) {
   const response = await api(path);
   if (!response.ok) throw new Error(`Database query failed (${response.status})`);
   return await response.json() as Record<string, unknown>[];
-}
-function esc(value: unknown) {
-  return String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-}
-function date(value: unknown) {
-  if (!value) return "Ingen deadline";
-  const parsed = new Date(`${value}T12:00:00`);
-  return new Intl.DateTimeFormat("sv-SE", { day: "numeric", month: "long", year: "numeric" }).format(parsed);
 }
 
 Deno.serve(async (request) => {
@@ -66,7 +56,7 @@ Deno.serve(async (request) => {
     const project = projects[0];
     if (!project) return json({ error: "Projektet hittades inte." }, 404, origin);
     if (task.status === "Klar" || ["Levererad", "Avbokad", "Fakturerad"].includes(String(project.status)) || project.invoice_status === "Fakturerad") return json({ ok: true, skipped: true }, 200, origin);
-    const assignees = await rows(`/rest/v1/profiles?id=eq.${encodeURIComponent(String(task.assignee_id))}&org_id=eq.${encodeURIComponent(String(sender.org_id))}&status=eq.aktiv&select=id,full_name,email,notify_push,notify_email`);
+    const assignees = await rows(`/rest/v1/profiles?id=eq.${encodeURIComponent(String(task.assignee_id))}&org_id=eq.${encodeURIComponent(String(sender.org_id))}&status=eq.aktiv&select=id,full_name,notify_push`);
     const assignee = assignees[0];
     if (!assignee) return json({ error: "Den ansvariga är inte aktiv i bolaget." }, 422, origin);
 
@@ -83,25 +73,7 @@ Deno.serve(async (request) => {
         body: String(task.task).slice(0, 200), url: `/projekt/${project.id}`, tag: `jk-task-${task.id}`,
       });
     } catch { console.error("Task push delivery failed"); }
-    // E-post kan stängas av per person; arbetsordern finns ändå i klockan.
-    if (assignee.notify_email === false) return json({ ok: true, push: pushResult, emailOff: true }, 200, origin);
-    if (!mailConfigured()) return json({ ok: false, push: pushResult, error: "Arbetsordern sparades, men e-posttjänsten är inte konfigurerad." }, 200, origin);
-    if (!assignee?.email) return json({ error: "Den ansvariga saknar e-postadress." }, 422, origin);
-
-    const subject = `Ny arbetsorder: ${task.task} (${project.project_number})`;
-    const projectUrl = `${APP_URL}/projekt/${project.id}`;
-    const text = `Hej ${assignee.full_name},\n\nDu har fått en arbetsorder i JK Projektsystem.\n\nProjekt: ${project.project_number} – ${project.name}\nUppgift: ${task.task}\nKategori: ${task.category}\nDeadline: ${date(task.deadline)}\nSträcka: ${task.route_section || "–"}\nInstruktion: ${task.description || "–"}\n\nÖppna projektet: ${projectUrl}\n`;
-    const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#172033;background:#f8fafc;margin:0"><div style="max-width:620px;margin:auto;padding:24px"><div style="background:#fff;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden"><div style="background:#0f1b30;color:#fff;padding:20px 24px"><strong>JK Projektlogistik</strong><div style="color:#fdba74;margin-top:4px">Ny arbetsorder</div></div><div style="padding:24px"><p>Hej ${esc(assignee.full_name)},</p><p>Du har fått en arbetsorder i JK Projektsystem.</p><table style="width:100%;border-collapse:collapse"><tr><td style="padding:7px;color:#64748b">Projekt</td><td style="padding:7px;font-weight:600">${esc(project.project_number)} – ${esc(project.name)}</td></tr><tr><td style="padding:7px;color:#64748b">Uppgift</td><td style="padding:7px;font-weight:600">${esc(task.task)}</td></tr><tr><td style="padding:7px;color:#64748b">Kategori</td><td style="padding:7px">${esc(task.category)}</td></tr><tr><td style="padding:7px;color:#64748b">Deadline</td><td style="padding:7px">${esc(date(task.deadline))}</td></tr><tr><td style="padding:7px;color:#64748b">Sträcka</td><td style="padding:7px">${esc(task.route_section || "–")}</td></tr><tr><td style="padding:7px;color:#64748b">Instruktion</td><td style="padding:7px">${esc(task.description || "–")}</td></tr></table><p style="margin-top:24px"><a href="${esc(projectUrl)}" style="display:inline-block;background:#f97316;color:#fff;text-decoration:none;padding:11px 16px;border-radius:7px;font-weight:600">Öppna projektet</a></p></div></div></div></body></html>`;
-    let status = "sent", messageId: string | null = null, errorMessage: string | null = null;
-    try {
-      const result = await sendMail({ fromName: "JK Projektlogistik System", fromAddress: FROM_EMAIL, to: [String(assignee.email)], subject, text, html });
-      messageId = result.messageId;
-    } catch (error) {
-      status = "failed";
-      errorMessage = error instanceof Error ? error.message.slice(0, 500) : "Okänt e-postfel";
-    }
-    await api("/rest/v1/task_notification_dispatches", { method: "POST", body: JSON.stringify({ org_id: project.org_id, project_id: project.id, task_id: task.id, assignee_id: assignee.id, recipient_email: assignee.email, status, external_message_id: messageId, error_message: errorMessage }) });
-    if (status === "failed") return json({ ok: false, error: "Arbetsordern sparades, men e-postnotisen kunde inte skickas." }, 200, origin);
+    // E-postnotiser är avstängda i systemet: arbetsordern når mottagaren via push och notislistan (klockan).
     return json({ ok: true, push: pushResult }, 200, origin);
   } catch (error) {
     console.error("Task notification failed", error);

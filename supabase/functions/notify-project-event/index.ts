@@ -1,4 +1,3 @@
-import { mailConfigured, sendMail } from "../_shared/mail.ts";
 import { addInboxNotifications } from "../_shared/inbox.ts";
 import { sendUserPush } from "../_shared/webPush.ts";
 import { NOTIFIED_ROLES, isInitialNote, parseProjectEvent, projectChangeMessage, projectEventMessage } from "../_shared/projectEvents.ts";
@@ -6,7 +5,6 @@ import { NOTIFIED_ROLES, isInitialNote, parseProjectEvent, projectChangeMessage,
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const WEBHOOK_SECRET = Deno.env.get("NOTIFY_WEBHOOK_SECRET") ?? "";
-const FROM_EMAIL = Deno.env.get("TASK_NOTIFICATION_FROM_EMAIL") ?? "system@utskick.jkprojekt.se";
 const APP_URL = "https://projekt.jkprojekt.se";
 
 function json(body: unknown, status = 200) {
@@ -62,37 +60,28 @@ Deno.serve(async (request) => {
       message = projectEventMessage(event.type, info, note as never);
     }
     const roles = NOTIFIED_ROLES.map((role) => `"${role}"`).join(",");
-    const recipients = (await rows(`profiles?org_id=eq.${project.org_id}&status=eq.aktiv&role=in.(${roles})&select=id,full_name,email,notify_push,notify_email`))
+    const recipients = (await rows(`profiles?org_id=eq.${project.org_id}&status=eq.aktiv&role=in.(${roles})&select=id,full_name,notify_push`))
       .filter((profile) => profile.id !== event.actor);
 
     const url = `/projekt/${project.id}`;
     const tag = event.type === "note" ? `jk-note-${event.id}` : event.type === "project_update" ? `jk-update-${project.id}-${Date.now()}` : `jk-project-${project.id}`;
-    const detail = message.lines ? `${project.name}\n${message.lines.join("\n")}` : message.body;
-    const text = `${message.title}\n\n${detail}\n\nÖppna projektet: ${APP_URL}${url}\n`;
-    const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#172033;background:#f8fafc;margin:0"><div style="max-width:620px;margin:auto;padding:24px"><div style="background:#fff;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden"><div style="background:#0f1b30;color:#fff;padding:20px 24px"><strong>JK Projektlogistik</strong><div style="color:#fdba74;margin-top:4px">${esc(message.title)}</div></div><div style="padding:24px"><p>${esc(message.lines ? project.name : message.body)}</p>${message.lines ? `<ul>${message.lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>` : ""}<p style="margin-top:24px"><a href="${esc(APP_URL + url)}" style="display:inline-block;background:#f97316;color:#fff;text-decoration:none;padding:11px 16px;border-radius:7px;font-weight:600">Öppna projektet</a></p></div></div></div></body></html>`;
 
     await addInboxNotifications(recipients.map((recipient) => ({
       org_id: String(project.org_id), user_id: String(recipient.id), kind: event.type, title: message.title,
       body: message.lines ? `${project.name} · ${message.lines.join(" · ")}` : message.body, url, project_id: String(project.id),
     })));
 
-    let pushed = 0, mailed = 0;
+    let pushed = 0;
     for (const recipient of recipients) {
       let delivered = 0;
       try {
-        // Push och e-post kan stängas av per person; inkorgen (klockan) fylls alltid.
+        // Push kan stängas av per person; inkorgen (klockan) fylls alltid.
         if (recipient.notify_push !== false) delivered = (await sendUserPush(String(recipient.id), String(project.org_id), { ...message, url, tag })).sent;
       } catch { console.error("Project event push failed"); }
       pushed += delivered;
-      // E-post bara till den som inte nåddes med push (ingen app installerad), så ingen får dubbla notiser.
-      if (delivered === 0 && recipient.notify_email !== false && recipient.email && mailConfigured()) {
-        try {
-          await sendMail({ fromName: "JK Projektlogistik System", fromAddress: FROM_EMAIL, to: [String(recipient.email)], subject: message.title, text, html });
-          mailed++;
-        } catch { console.error("Project event mail failed"); }
-      }
+      // E-postnotiser är avstängda: notiser går bara via push och notislistan.
     }
-    return json({ ok: true, recipients: recipients.length, pushed, mailed });
+    return json({ ok: true, recipients: recipients.length, pushed });
   } catch (error) {
     console.error("Project event notification failed", error);
     return json({ error: "Notisen kunde inte skickas." }, 500);

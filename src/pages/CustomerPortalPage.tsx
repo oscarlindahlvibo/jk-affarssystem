@@ -1,9 +1,10 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type DragEvent } from "react";
 import {
   CheckCircle2,
   Clock,
   FileSignature,
   FileText,
+  FileUp,
   Loader2,
   KeyRound,
   LogOut,
@@ -31,6 +32,8 @@ import { formatDateAndTime, formatDateTime } from "../lib/format";
 import { calculateRouteDistance } from "../lib/routeDistance";
 import { generateShippingDocument, shippingDocumentFileName, type ShippingDocumentKind } from "../lib/shippingDocuments";
 import { isSupabaseConfigured } from "../lib/supabase";
+import { extractPdfRows, parseLtcOrder, rowsToText } from "../lib/ltcParse";
+import { ltcToBookingPatch } from "../lib/ltcToBooking";
 import { isCentralDriveEnabled, uploadCentralDriveFile } from "../lib/centralDrive";
 import { PROJECT_STATUSES, type BookingApprovalStatus, type Project, type TransportType } from "../types";
 
@@ -112,6 +115,12 @@ export function CustomerPortalPage() {
   const [editMessage, setEditMessage] = useState("");
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+  const [orderFiles, setOrderFiles] = useState<File[]>([]);
+  const [orderMessage, setOrderMessage] = useState<string | null>(null);
+  const [readingOrder, setReadingOrder] = useState(false);
+  const [dropActive, setDropActive] = useState(false);
+  const dropDepth = useRef(0);
+  const orderInput = useRef<HTMLInputElement>(null);
 
   const customer = customers.find((c) => c.id === currentCustomerUser?.customer_id);
   const bookings = useMemo(
@@ -185,6 +194,47 @@ export function CustomerPortalPage() {
     }
   }
 
+  // Läser in ett släppt LTC-/orderblad: fyller i formuläret med det som går att läsa och bifogar originalet till bokningen.
+  async function handleOrderFiles(fileList: FileList | File[]) {
+    const all = Array.from(fileList);
+    const pdfs = all.filter((file) => file.type === "application/pdf" || /\.pdf$/i.test(file.name));
+    if (pdfs.length === 0) {
+      setOrderMessage("Bara PDF-filer kan läsas in.");
+      return;
+    }
+    setReadingOrder(true);
+    setOrderMessage(null);
+    const notes: string[] = [];
+    let patch: Partial<CustomerBookingInput> = {};
+    for (const file of pdfs) {
+      try {
+        const parsed = parseLtcOrder(rowsToText(await extractPdfRows(file)));
+        const filePatch = ltcToBookingPatch(parsed);
+        if (Object.keys(filePatch).length === 0) {
+          notes.push(`${file.name}: gick inte att läsa automatiskt, men bifogas bokningen. Fyll i uppgifterna själv.`);
+        } else {
+          // Första bladet styr formuläret; godsrader från flera blad läggs ihop.
+          const cargo = [...(patch.cargo_items ?? []), ...(filePatch.cargo_items ?? [])];
+          patch = { ...filePatch, ...patch, ...(cargo.length > 0 ? { cargo_items: cargo } : {}) };
+          notes.push(`${file.name}: uppgifter inlästa.`);
+        }
+      } catch {
+        notes.push(`${file.name}: kunde inte läsas, men bifogas bokningen. Fyll i uppgifterna själv.`);
+      }
+    }
+    if (Object.keys(patch).length > 0) setForm((prev) => ({ ...prev, ...patch }));
+    setOrderFiles((prev) => [...prev, ...pdfs.filter((file) => !prev.some((existing) => existing.name === file.name && existing.size === file.size))]);
+    setOrderMessage(`${notes.join(" ")} Kontrollera uppgifterna innan du skickar. JK granskar och prissätter bokningen.`);
+    setReadingOrder(false);
+  }
+
+  function onOrderDrop(event: DragEvent) {
+    event.preventDefault();
+    dropDepth.current = 0;
+    setDropActive(false);
+    if (event.dataTransfer.files?.length) void handleOrderFiles(event.dataTransfer.files);
+  }
+
   function update<K extends keyof CustomerBookingInput>(key: K, value: CustomerBookingInput[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
   }
@@ -238,8 +288,34 @@ export function CustomerPortalPage() {
     }
     try {
       const project = await submitCustomerBooking(form);
+      let attachFailed = 0;
+      for (const file of orderFiles) {
+        try {
+          let storagePath: string | null = null;
+          let fileUrl: string | null = null;
+          let driveFileId: string | null = null;
+          if (isSupabaseConfigured) {
+            if (!isCentralDriveEnabled) throw new Error("Dokumentet kan inte sparas just nu.");
+            const uploaded = await uploadCentralDriveFile(file, project.id, "order_document");
+            storagePath = `drive:${uploaded.id}`;
+            driveFileId = uploaded.id;
+            fileUrl = uploaded.webViewLink;
+          }
+          await addCustomerShippingDocument(
+            project.id,
+            { file_name: file.name, file_type: "pdf", category: "Order", storage_path: storagePath, file_url: fileUrl, file_size: file.size, drive_file_id: driveFileId, comment: "Orderunderlag uppladdat av kund i kundportalen." },
+            "order"
+          );
+        } catch (uploadError) {
+          console.error(uploadError);
+          attachFailed += 1;
+        }
+      }
       setCreatedProjectNumber(project.project_number);
+      setError(attachFailed > 0 ? `Bokningen skickades, men ${attachFailed} ${attachFailed === 1 ? "dokument" : "dokument"} kunde inte bifogas. Kontakta JK eller bifoga dem senare.` : null);
       setForm(initialForm);
+      setOrderFiles([]);
+      setOrderMessage(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Bokningen kunde inte skickas.");
     }
@@ -292,6 +368,39 @@ export function CustomerPortalPage() {
               </div>
             )}
             {error && <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+
+            <div className="space-y-2">
+              <div
+                onDragEnter={(event) => { event.preventDefault(); dropDepth.current += 1; setDropActive(true); }}
+                onDragLeave={() => { dropDepth.current -= 1; if (dropDepth.current <= 0) { dropDepth.current = 0; setDropActive(false); } }}
+                onDragOver={(event) => event.preventDefault()}
+                onDrop={onOrderDrop}
+                className={`flex flex-col items-center gap-1 rounded-lg border-2 border-dashed px-4 py-5 text-center text-sm transition-colors ${dropActive ? "border-orange-400 bg-orange-50" : "border-border bg-slate-50"}`}
+              >
+                {readingOrder ? (
+                  <span className="flex items-center gap-2 text-slate-600"><Loader2 size={16} className="animate-spin" /> Läser dokumentet…</span>
+                ) : (
+                  <>
+                    <FileUp size={22} className="text-slate-400" />
+                    <span className="text-slate-700">Släpp ditt LTC-/orderblad (PDF) här så fylls bokningen i automatiskt</span>
+                    <button type="button" className="text-xs font-medium text-orange-600 hover:text-orange-700" onClick={() => orderInput.current?.click()}>eller välj fil</button>
+                    <input ref={orderInput} type="file" multiple accept="application/pdf,.pdf" className="hidden" onChange={(event) => { if (event.target.files?.length) void handleOrderFiles(event.target.files); event.target.value = ""; }} />
+                  </>
+                )}
+              </div>
+              {orderMessage && <p className="text-xs text-slate-600">{orderMessage}</p>}
+              {orderFiles.length > 0 && (
+                <ul className="space-y-1 text-xs text-slate-600">
+                  {orderFiles.map((file) => (
+                    <li key={`${file.name}-${file.size}`} className="flex items-center justify-between gap-2 rounded-md border border-border px-2 py-1.5">
+                      <span className="flex min-w-0 items-center gap-1.5"><FileText size={13} className="shrink-0 text-slate-400" /><span className="truncate">{file.name}</span></span>
+                      <button type="button" aria-label={`Ta bort ${file.name}`} className="shrink-0 text-slate-400 hover:text-slate-700" onClick={() => setOrderFiles((prev) => prev.filter((candidate) => candidate !== file))}><X size={13} /></button>
+                    </li>
+                  ))}
+                  <li className="text-slate-500">Dokumenten bifogas bokningen och granskas av JK, som prissätter den som vanligt.</li>
+                </ul>
+              )}
+            </div>
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <Field label="Rubrik">

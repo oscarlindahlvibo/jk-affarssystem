@@ -22,10 +22,11 @@ async function driveRequest(path: string, init: RequestInit = {}) {
   return response;
 }
 
-export async function uploadCentralDriveFile(file: File, projectId: string) {
+export async function uploadCentralDriveFile(file: File, projectId: string, purpose?: "order_document") {
   const form = new FormData();
   form.append("file", file);
   form.append("project_id", projectId);
+  if (purpose) form.append("purpose", purpose);
   const response = await driveRequest("", { method: "POST", body: form });
   return response.json() as Promise<{ id: string; webViewLink: string }>;
 }

@@ -25,6 +25,7 @@ import {
   collectFreightCalculatorChanges,
   DEFAULT_FREIGHT_CALCULATOR_CHANGE_LOG,
   DEFAULT_FREIGHT_CALCULATOR_CONFIG,
+  normalizeFreightConfig,
   type FreightCalculatorChangeLogEntry,
   type FreightCalculatorConfig,
 } from "../lib/freightCalculator";
@@ -119,7 +120,7 @@ interface StoreShape {
   submitCustomerBooking: (data: CustomerBookingInput) => Promise<Project>;
   approveCustomerBooking: (projectId: string, data: { responsible_id: string | null; status: ProjectStatus }) => void;
   rejectCustomerBooking: (projectId: string, reason: string) => void;
-  addCustomerShippingDocument: (projectId: string, doc: CustomerShippingDocumentInput) => Promise<void>;
+  addCustomerShippingDocument: (projectId: string, doc: CustomerShippingDocumentInput, kind?: "shipping" | "order") => Promise<void>;
   requestBookingEdit: (projectId: string, message: string) => Promise<void>;
   updateProjectStatus: (projectId: string, status: ProjectStatus) => void;
   updateProjectPriority: (projectId: string, priority: ProjectPriority) => void;
@@ -189,7 +190,7 @@ function loadFreightCalculatorConfig(): FreightCalculatorConfig {
   const stored = window.localStorage.getItem(FREIGHT_CALCULATOR_STORAGE_KEY);
   if (!stored) return DEFAULT_FREIGHT_CALCULATOR_CONFIG;
   try {
-    return { ...DEFAULT_FREIGHT_CALCULATOR_CONFIG, ...JSON.parse(stored) };
+    return normalizeFreightConfig(JSON.parse(stored));
   } catch {
     return DEFAULT_FREIGHT_CALCULATOR_CONFIG;
   }
@@ -229,6 +230,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [loadVersion, setLoadVersion] = useState(0);
   const mutationQueue = useRef<Promise<void>>(Promise.resolve());
   const mutationError = useRef<unknown>(null);
+  const pendingMutations = useRef(0);
   const [freightCalculatorConfig, setFreightCalculatorConfig] = useState<FreightCalculatorConfig>(
     isSupabaseConfigured ? DEFAULT_FREIGHT_CALCULATOR_CONFIG : loadFreightCalculatorConfig
   );
@@ -239,12 +241,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const persist = useCallback((operation: () => Promise<void>) => {
     if (!isSupabaseConfigured) return;
+    pendingMutations.current += 1;
     mutationQueue.current = mutationQueue.current
       .then(operation)
       .catch((error) => {
         console.error(error);
         mutationError.current = error;
         setDataError(error instanceof Error ? error.message : "Ändringen kunde inte sparas i databasen.");
+      })
+      .finally(() => {
+        pendingMutations.current -= 1;
       });
   }, []);
 
@@ -285,6 +291,62 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       active = false;
     };
   }, [currentCustomerUserId, currentProfileId, loadVersion]);
+
+  // Tyst bakgrundsuppdatering: hämtar färsk data med jämna mellanrum och när fliken blir synlig igen.
+  // Hoppar över när något sparas, när man skriver i ett fält eller när fliken är dold, och ersätter bara
+  // projekt/kunder som faktiskt ändrats så att öppna formulär och scrollposition inte påverkas.
+  useEffect(() => {
+    if (!isSupabaseConfigured || (!currentProfileId && !currentCustomerUserId)) return;
+    let busy = false;
+    let lastRun = Date.now();
+    const typing = () => {
+      const el = document.activeElement;
+      return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el instanceof HTMLElement && el.isContentEditable);
+    };
+    const merge = <T extends { id: string }>(prev: T[], next: T[]): T[] => {
+      const old = new Map(prev.map((item) => [item.id, item]));
+      let changed = prev.length !== next.length;
+      const merged = next.map((item, index) => {
+        const before = old.get(item.id);
+        if (before && JSON.stringify(before) === JSON.stringify(item)) {
+          if (prev[index] !== before) changed = true;
+          return before;
+        }
+        changed = true;
+        return item;
+      });
+      return changed ? merged : prev;
+    };
+    const refresh = async () => {
+      if (busy || document.hidden || pendingMutations.current > 0 || typing()) return;
+      busy = true;
+      lastRun = Date.now();
+      try {
+        const data = await loadLiveStoreData();
+        if (pendingMutations.current > 0) return;
+        setAllProjects((prev) => merge(prev, data.projects));
+        setAllCustomers((prev) => merge(prev, data.customers));
+        setAllContactPersons((prev) => merge(prev, data.contactPersons));
+        setAllSuppliers((prev) => merge(prev, data.suppliers));
+        setAllProfiles((prev) => merge(prev, data.profiles));
+        setAllCustomerUsers((prev) => merge(prev, data.customerUsers));
+        setContactSubmissions((prev) => merge(prev, data.contactSubmissions));
+      } catch {
+        // Tyst: nästa omgång försöker igen och en felruta vore bara störande.
+      } finally {
+        busy = false;
+      }
+    };
+    const timer = window.setInterval(() => void refresh(), 60_000);
+    const onVisible = () => {
+      if (!document.hidden && Date.now() - lastRun > 15_000) void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [currentCustomerUserId, currentProfileId]);
 
   useEffect(() => {
     setProjectRenumberHandler((projectId, projectNumber) => {
@@ -773,14 +835,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const addCustomerShippingDocument: StoreShape["addCustomerShippingDocument"] = useCallback(
-    async (projectId, doc) => {
+    async (projectId, doc, kind = "shipping") => {
       if (!currentCustomerUser || currentCustomerUser.status !== "aktiv") {
         throw new Error("Kundkontot är inte aktivt.");
       }
       const now = new Date().toISOString();
       let created: ProjectDocument = {
         ...doc,
-        category: doc.category as ProjectDocument["category"],
+        category: (kind === "order" ? "Order" : doc.category) as ProjectDocument["category"],
         id: newId("d"),
         project_id: projectId,
         uploaded_at: now,
@@ -789,7 +851,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       };
       if (isSupabaseConfigured) {
         if (!supabase) throw new Error("Databasen är inte tillgänglig.");
-        const { data, error } = await supabase.rpc("customer_add_shipping_document", {
+        const { data, error } = await supabase.rpc(kind === "order" ? "customer_add_order_document" : "customer_add_shipping_document", {
           p_project_id: projectId,
           p_document: doc,
         });

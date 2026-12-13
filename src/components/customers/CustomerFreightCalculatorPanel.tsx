@@ -22,6 +22,7 @@ export function CustomerFreightCalculatorPanel() {
   const [widthMm, setWidthMm] = useState("");
   const [heightMm, setHeightMm] = useState("");
   const [includeCrane, setIncludeCrane] = useState(false);
+  const [zoneId, setZoneId] = useState("");
 
   const hasInput = Boolean(distanceKm && weightKg && lengthMm && widthMm && heightMm);
 
@@ -38,10 +39,9 @@ export function CustomerFreightCalculatorPanel() {
       siteInspection: false,
       siteDelivery: false,
       establishmentNorth: false,
-      denmarkZealand: false,
-      denmarkJutlandFunen: false,
+      zoneId: zoneId || null,
     }),
-    [distanceKm, heightMm, includeCrane, lengthMm, weightKg, widthMm]
+    [distanceKm, heightMm, includeCrane, lengthMm, weightKg, widthMm, zoneId]
   );
 
   const result = useMemo(() => (hasInput ? calculateFreight(input, freightCalculatorConfig) : null), [hasInput, input, freightCalculatorConfig]);
@@ -71,6 +71,15 @@ export function CustomerFreightCalculatorPanel() {
           <input type="checkbox" checked={includeCrane} onChange={(e) => setIncludeCrane(e.target.checked)} />
           Behöver mobilkran vid lossning
         </label>
+
+        <Field label="Leverans utanför Sverige">
+          <select className={inputClass} value={zoneId} onChange={(e) => setZoneId(e.target.value)}>
+            <option value="">Sverige</option>
+            {freightCalculatorConfig.zones.filter((zone) => zone.cost !== null).map((zone) => (
+              <option key={zone.id} value={zone.id}>{zone.country}, {zone.name}</option>
+            ))}
+          </select>
+        </Field>
 
         {!hasInput && (
           <p className="text-sm text-slate-500">Fyll i avstånd, vikt och mått för att se en uppskattad kostnad.</p>

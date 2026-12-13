@@ -14,7 +14,7 @@ import type {
   Supplier,
   SupplierBookingDispatch,
 } from "../types";
-import type { FreightCalculatorChangeLogEntry, FreightCalculatorConfig } from "../lib/freightCalculator";
+import { normalizeFreightConfig, type FreightCalculatorChangeLogEntry, type FreightCalculatorConfig } from "../lib/freightCalculator";
 import { supabase } from "../lib/supabase";
 
 export interface LiveStoreData {
@@ -106,7 +106,7 @@ export async function loadLiveStoreData(): Promise<LiveStoreData> {
       measurement_link: measurementRows.find((row) => row.project_id === project.id) ?? null,
       };
     }),
-    freightCalculatorConfig: (config.data?.config as FreightCalculatorConfig | undefined) ?? null,
+    freightCalculatorConfig: config.data?.config ? normalizeFreightConfig(config.data.config) : null,
     freightCalculatorChangeLog: ((log.data ?? []) as Array<Record<string, unknown>>).map((row) => {
       const payload = (row.changes ?? {}) as Partial<FreightCalculatorChangeLogEntry> & { changes?: FreightCalculatorChangeLogEntry["changes"] };
       return {

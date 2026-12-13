@@ -25,6 +25,7 @@ type QuickFilter =
   | "prioriterade"
   | "denna-vecka"
   | "nasta-vecka"
+  | "nn-vecka"
   | "pa-vag"
   | "levererade"
   | "saknar-uppgifter"
@@ -111,6 +112,8 @@ function SortableHeader({
   );
 }
 
+const ALL_STATUSES = "__alla";
+
 const QUICK_FILTERS: { key: QuickFilter; label: string }[] = [
   { key: "alla", label: "Alla projekt" },
   { key: "nya", label: "Nya bokningar" },
@@ -120,6 +123,7 @@ const QUICK_FILTERS: { key: QuickFilter; label: string }[] = [
   { key: "prioriterade", label: "Prioriterade" },
   { key: "denna-vecka", label: "Denna vecka" },
   { key: "nasta-vecka", label: "Nästa vecka" },
+  { key: "nn-vecka", label: "NN vecka" },
   { key: "pa-vag", label: "På väg" },
   { key: "levererade", label: "Levererade" },
   { key: "saknar-uppgifter", label: "Saknar uppgifter" },
@@ -164,6 +168,8 @@ function matchesQuickFilter(p: Project, filter: QuickFilter): boolean {
       return isInWeek(p.planned_loading_date) || isInWeek(p.planned_delivery_date);
     case "nasta-vecka":
       return isInWeek(p.planned_loading_date, 1) || isInWeek(p.planned_delivery_date, 1);
+    case "nn-vecka":
+      return isInWeek(p.planned_loading_date, 2) || isInWeek(p.planned_delivery_date, 2);
     case "pa-vag":
       return p.status === "På väg";
     case "levererade":
@@ -279,6 +285,7 @@ export function ProjectList() {
       prioriterade: 0,
       "denna-vecka": 0,
       "nasta-vecka": 0,
+      "nn-vecka": 0,
       "pa-vag": 0,
       levererade: 0,
       "saknar-uppgifter": 0,
@@ -294,7 +301,7 @@ export function ProjectList() {
 
   const filtered = useMemo(() => {
     const matchingProjects = projects.filter((p) => {
-      if (!showClosed && !status && isClosedProject(p)) return false;
+      if (!showClosed && !status && !search.trim() && isClosedProject(p)) return false;
       if (!matchesQuickFilter(p, quickFilter)) return false;
       if (search) {
         const hay = [
@@ -311,7 +318,7 @@ export function ProjectList() {
         const terms = search.toLocaleLowerCase("sv").split(/\s+/).filter(Boolean);
         if (!terms.every((term) => hay.includes(term))) return false;
       }
-      if (status && p.status !== status) return false;
+      if (status && status !== ALL_STATUSES && p.status !== status) return false;
       if (customerId && p.customer_id !== customerId) return false;
       if (responsible && p.responsible?.full_name !== responsible) return false;
       if (measurement === "finns" && !p.measurement_link) return false;
@@ -431,7 +438,8 @@ export function ProjectList() {
 
       <div className="grid grid-cols-1 gap-3 rounded-xl border border-border bg-panel p-4 shadow-sm sm:grid-cols-2 xl:flex xl:flex-wrap">
         <select value={status} onChange={(e) => setStatus(e.target.value)} className="w-full rounded-lg border border-border bg-white px-3 py-2 text-sm xl:w-auto">
-          <option value="">Alla statusar</option>
+          <option value="">Aktiva statusar</option>
+          <option value={ALL_STATUSES}>Alla statusar (inkl. fakturerade)</option>
           {PROJECT_STATUSES.map((s) => (
             <option key={s} value={s}>{s}</option>
           ))}

@@ -1,7 +1,7 @@
 // Valda filter och flik i projektlistan sparas för webbläsarsessionen, så att man hamnar kvar i samma vy (t.ex. "Nästa vecka")
 // när man går in på ett projekt och tillbaka. Sessionen avslutas när fliken stängs, så ett gammalt val dröjer sig inte kvar.
 export const QUICK_FILTER_KEYS = [
-  "alla", "nya", "kundbokningar", "forfragningar", "planera", "prioriterade", "denna-vecka", "nasta-vecka", "pa-vag", "levererade", "saknar-uppgifter", "kraver-foljebil",
+  "alla", "nya", "kundbokningar", "forfragningar", "planera", "prioriterade", "denna-vecka", "nasta-vecka", "nn-vecka", "pa-vag", "levererade", "saknar-uppgifter", "kraver-foljebil",
 ] as const;
 export type QuickFilterKey = (typeof QUICK_FILTER_KEYS)[number];
 

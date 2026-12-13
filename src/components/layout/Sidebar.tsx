@@ -17,6 +17,8 @@ import {
   FileUp,
   UserCog,
   Inbox,
+  Calculator,
+  Anchor,
   LogOut,
   KeyRound,
   X,
@@ -36,6 +38,8 @@ const NAV_ITEMS = [
   { to: "/kunder", label: "Kunder", icon: Users, show: () => true },
   { to: "/kontakter", label: "Kontaktpersoner", icon: Contact, show: () => true },
   { to: "/leverantorer", label: "Leverantörer", icon: Truck, show: () => true },
+  { to: "/raknesnurra", label: "Räknesnurra", icon: Calculator, show: () => true },
+  { to: "/krankalkylator", label: "Krankalkylator", icon: Anchor, show: () => true },
   { to: "/dokument", label: "Dokument", icon: FileText, show: () => true },
   { to: "/forfragningar", label: "Förfrågningar", icon: Inbox, show: () => true },
   {

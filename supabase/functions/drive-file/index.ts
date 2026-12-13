@@ -127,7 +127,7 @@ async function driveFetch(path: string, init: RequestInit = {}) {
 const isManager = (identity: Identity) => identity.type === "internal" && ["admin", "projektledare"].includes(identity.role ?? "");
 const isAdminIdentity = (identity: Identity) => identity.type === "internal" && identity.role === "admin";
 
-async function projectFor(identity: Identity, projectId: string, write: boolean, customerMayWrite = false) {
+async function projectFor(identity: Identity, projectId: string, write: boolean, customerMayWrite = false, allowPending = false) {
   if (write && !isManager(identity) && !(customerMayWrite && identity.type === "customer")) return null;
   const response = await supabaseApi(
     `/rest/v1/projects?id=eq.${encodeURIComponent(projectId)}&org_id=eq.${encodeURIComponent(identity.org_id)}&select=id,project_number,name,customer_id,booking_approval_status`
@@ -137,7 +137,10 @@ async function projectFor(identity: Identity, projectId: string, write: boolean,
   if (!project) return null;
   if (identity.type === "customer") {
     if (project.customer_id !== identity.customer_id) return null;
-    if (write && ["Väntar på godkännande", "Avvisad"].includes(project.booking_approval_status)) return null;
+    if (write && ["Väntar på godkännande", "Avvisad"].includes(project.booking_approval_status)) {
+      // Orderunderlag (LTC) får bifogas medan bokningen väntar på godkännande, men aldrig till en avvisad bokning.
+      if (!(allowPending && project.booking_approval_status === "Väntar på godkännande")) return null;
+    }
   }
   return project;
 }
@@ -376,7 +379,7 @@ Deno.serve(async (request) => {
         return json((await insert.json())[0], 201, origin);
       }
 
-      const project = await projectFor(identity, projectId, true, true);
+      const project = await projectFor(identity, projectId, true, true, String(form.get("purpose") ?? "") === "order_document");
       if (!project) return json({ error: "Project not found or access denied" }, 404, origin);
       const folderId = await ensureProjectFolder(project) as string;
       const uploaded = await uploadToDrive(file, folderId, { jkProjectId: projectId });

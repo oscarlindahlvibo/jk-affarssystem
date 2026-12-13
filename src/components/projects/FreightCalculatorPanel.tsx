@@ -1,11 +1,17 @@
 import { useMemo, useState } from "react";
-import { Calculator, Save } from "lucide-react";
+import { Calculator, Map as MapIcon, Save } from "lucide-react";
 import { useStore } from "../../data/store";
 import { calculateFreight, type FreightCalculationInput } from "../../lib/freightCalculator";
+import { createFreightQuotePdf } from "../../lib/freightQuotePdf";
+import { isCentralDriveEnabled, uploadCentralDriveFile } from "../../lib/centralDrive";
+import { isSupabaseConfigured } from "../../lib/supabase";
+import { useAuth } from "../../lib/auth";
 import type { Project } from "../../types";
 import { Button } from "../ui/Button";
 import { Field, inputClass } from "../ui/Field";
 import { Panel } from "../ui/Panel";
+import { LtcDropZone, type CalcCargo } from "../calculator/LtcDropZone";
+import { NordicZoneMap } from "../calculator/NordicZoneMap";
 
 function toNumber(value: string): number {
   const parsed = Number(value.replace(",", "."));
@@ -22,17 +28,31 @@ function quantity(value: number | null | undefined) {
 
 export function FreightCalculatorPanel({
   project,
-  canApplyToFinance,
+  canApplyToFinance = false,
+  allowAi = true,
 }: {
-  project: Project;
-  canApplyToFinance: boolean;
+  /** Utan projekt är räknesnurran tom och allt fylls i manuellt (eller via ett släppt LTC-blad). */
+  project?: Project;
+  canApplyToFinance?: boolean;
+  allowAi?: boolean;
 }) {
-  const { freightCalculatorConfig, updateProjectFinance } = useStore();
-  const cargoItems = useMemo(() => project.cargo_items ?? [], [project.cargo_items]);
+  const { freightCalculatorConfig, updateProjectFinance, addDocument, waitForPendingMutations } = useStore();
+  const { currentProfile } = useAuth();
+  const [quoteStatus, setQuoteStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [savingQuote, setSavingQuote] = useState(false);
+  const [manualCargo, setManualCargo] = useState<CalcCargo[]>([]);
+  const [sourceName, setSourceName] = useState<string | null>(null);
+  const [showMap, setShowMap] = useState(false);
+  const [zoneId, setZoneId] = useState("");
+  const projectCargo = project?.cargo_items;
+  const cargoItems: CalcCargo[] = useMemo(
+    () => (project ? (projectCargo ?? []).map((cargo, index) => ({ id: cargo.id ?? String(index), description: cargo.description, quantity: cargo.quantity ?? null, length_m: cargo.length_m ?? null, width_m: cargo.width_m ?? null, height_m: cargo.height_m ?? null, weight_ton: cargo.weight_ton ?? null })) : manualCargo),
+    [project, projectCargo, manualCargo]
+  );
   const [calculationMode, setCalculationMode] = useState<"selected" | "all">("selected");
   const [cargoIndex, setCargoIndex] = useState(0);
   const selectedCargo = cargoItems[cargoIndex] ?? cargoItems[0];
-  const [distanceKm, setDistanceKm] = useState(project.route_distance_km?.toString() ?? "270");
+  const [distanceKm, setDistanceKm] = useState(project ? (project.route_distance_km?.toString() ?? "270") : "");
   const [selectedCategoryId, setSelectedCategoryId] = useState("");
   const [inputOverrides, setInputOverrides] = useState({
     weightKg: "",
@@ -46,8 +66,6 @@ export function FreightCalculatorPanel({
     siteInspection: true,
     siteDelivery: true,
     establishmentNorth: false,
-    denmarkZealand: false,
-    denmarkJutlandFunen: false,
   });
 
   const defaultInput = useMemo(() => {
@@ -79,17 +97,91 @@ export function FreightCalculatorPanel({
       widthMm: inputOverrides.widthMm ? toNumber(inputOverrides.widthMm) : defaultInput.widthMm,
       heightMm: inputOverrides.heightMm ? toNumber(inputOverrides.heightMm) : defaultInput.heightMm,
       selectedCategoryId: selectedCategoryId ? Number(selectedCategoryId) : null,
+      zoneId: zoneId || null,
       ...options,
     }),
-    [defaultInput, distanceKm, inputOverrides, options, selectedCategoryId]
+    [defaultInput, distanceKm, inputOverrides, options, selectedCategoryId, zoneId]
   );
 
   const result = useMemo(() => calculateFreight(input, freightCalculatorConfig), [input, freightCalculatorConfig]);
 
+  // Sätter priset och sparar en prisspecifikation (PDF) i projektets dokument.
+  async function applyAsQuote() {
+    if (!project || savingQuote) return;
+    setSavingQuote(true);
+    setQuoteStatus(null);
+    updateProjectFinance(project.id, { price: Math.round(result.total) });
+    try {
+      const loading = project.locations?.find((location) => location.type === "lastning");
+      const unloading = project.locations?.find((location) => location.type === "lossning");
+      const now = new Date();
+      const bytes = await createFreightQuotePdf(
+        {
+          projectNumber: project.project_number,
+          projectName: project.name,
+          customerName: project.customer?.company_name ?? null,
+          route: loading && unloading ? `${loading.name} → ${unloading.name}` : null,
+          createdBy: currentProfile?.full_name ?? "JK",
+          date: now,
+        },
+        input,
+        result
+      );
+      const fileName = `Prisspecifikation ${project.project_number} ${now.toISOString().slice(0, 10)}.pdf`;
+      const file = new File([bytes as BlobPart], fileName, { type: "application/pdf" });
+      let storagePath: string | null = null;
+      let fileUrl: string | null = null;
+      let driveFileId: string | null = null;
+      if (isCentralDriveEnabled) {
+        const uploaded = await uploadCentralDriveFile(file, project.id);
+        storagePath = `drive:${uploaded.id}`;
+        fileUrl = uploaded.webViewLink;
+        driveFileId = uploaded.id;
+      } else if (isSupabaseConfigured) {
+        throw new Error("Google Drive är inte aktiverat, så PDF:en kan inte sparas. Priset är ändå satt.");
+      } else {
+        fileUrl = URL.createObjectURL(file);
+      }
+      addDocument(project.id, {
+        file_name: fileName,
+        file_type: "pdf",
+        category: "Offert",
+        storage_path: storagePath,
+        file_url: fileUrl,
+        file_size: file.size,
+        drive_file_id: driveFileId,
+        uploaded_at: now.toISOString(),
+        uploaded_by: currentProfile?.full_name ?? "Okänd",
+        visibility: "internal",
+        comment: "Skapad från räknesnurran.",
+      });
+      await waitForPendingMutations();
+      setQuoteStatus({ kind: "ok", text: `Priset är satt och ${fileName} sparades i projektets dokument.` });
+    } catch (error) {
+      setQuoteStatus({ kind: "error", text: error instanceof Error ? error.message : "PDF:en kunde inte sparas. Priset är ändå satt." });
+    } finally {
+      setSavingQuote(false);
+    }
+  }
+
   return (
     <Panel title="Räknesnurra">
       <div className="space-y-4">
-        {cargoItems.length > 0 ? (
+        {!project && (
+          <LtcDropZone
+            allowAi={allowAi}
+            onCargo={(cargo, name) => {
+              setManualCargo(cargo);
+              setSourceName(name);
+              setCargoIndex(0);
+              setCalculationMode(cargo.length > 1 ? "all" : "selected");
+              setInputOverrides({ weightKg: "", lengthMm: "", widthMm: "", heightMm: "" });
+              setSelectedCategoryId("");
+            }}
+          />
+        )}
+        {sourceName && !project && <p className="text-xs text-slate-500">Godsrader från {sourceName}. Du kan ändra vikt och mått nedan.</p>}
+        {(
           <>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {cargoItems.length > 1 && (
@@ -108,7 +200,7 @@ export function FreightCalculatorPanel({
                   </select>
                 </Field>
               )}
-              <Field label="Godsrad">
+              {cargoItems.length > 0 && <Field label="Godsrad">
                 {calculationMode === "selected" ? (
                   <select
                     className={inputClass}
@@ -128,13 +220,13 @@ export function FreightCalculatorPanel({
                 ) : (
                   <div className={`${inputClass} flex items-center text-slate-600`}>{cargoItems.length} godsrader summeras</div>
                 )}
-              </Field>
+              </Field>}
               <Field label="Avstånd">
                 <div className="flex items-center gap-2">
                   <input inputMode="decimal" className={inputClass} value={distanceKm} onChange={(e) => setDistanceKm(e.target.value)} />
                   <span className="text-xs text-slate-500">km</span>
                 </div>
-                {project.route_distance_km && (
+                {project?.route_distance_km && (
                   <p className="mt-1 text-xs text-slate-500">
                     Hämtat från projektets beräknade transportsträcka. Kan justeras manuellt här.
                   </p>
@@ -191,8 +283,6 @@ export function FreightCalculatorPanel({
                 ["siteInspection", "Besiktning av site"],
                 ["siteDelivery", "Leverans på site"],
                 ["establishmentNorth", "Etablering norr"],
-                ["denmarkZealand", "Danmark, Själland"],
-                ["denmarkJutlandFunen", "Danmark, Jylland/Fyn"],
               ].map(([key, label]) => (
                 <label key={key} className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm text-slate-700">
                   <input
@@ -203,6 +293,36 @@ export function FreightCalculatorPanel({
                   {label}
                 </label>
               ))}
+            </div>
+
+            <div className="space-y-2 rounded-lg border border-border p-3">
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="min-w-[14rem] flex-1">
+                  <Field label="Leverans utanför Sverige">
+                    <select className={inputClass} value={zoneId} onChange={(e) => setZoneId(e.target.value)}>
+                      <option value="">Sverige (inget tillägg)</option>
+                      {(["Sverige", "Danmark", "Finland", "Norge"] as const).map((country) => {
+                        const zones = freightCalculatorConfig.zones.filter((zone) => zone.country === country);
+                        if (zones.length === 0) return null;
+                        return (
+                          <optgroup key={country} label={country}>
+                            {zones.map((zone) => (
+                              <option key={zone.id} value={zone.id}>{zone.name}{zone.cost === null ? " (pris saknas)" : ""}</option>
+                            ))}
+                          </optgroup>
+                        );
+                      })}
+                    </select>
+                  </Field>
+                </div>
+                <Button type="button" variant="secondary" onClick={() => setShowMap((value) => !value)}>
+                  <MapIcon size={14} /> {showMap ? "Dölj karta" : "Välj på karta"}
+                </Button>
+              </div>
+              {showMap && (
+                <NordicZoneMap zones={freightCalculatorConfig.zones} selectedId={zoneId || null} onSelect={(id) => setZoneId(id ?? "")} />
+              )}
+              {result.zoneWarning && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{result.zoneWarning}</div>}
             </div>
 
             {result.warning ? (
@@ -244,16 +364,18 @@ export function FreightCalculatorPanel({
               </div>
             )}
 
-            {canApplyToFinance && !result.warning && (
-              <div className="flex justify-end">
-                <Button type="button" variant="secondary" onClick={() => updateProjectFinance(project.id, { price: Math.round(result.total) })}>
-                  <Save size={14} /> Använd som pris/offert
+            {project && canApplyToFinance && !result.warning && (
+              <div className="flex flex-col items-end gap-2">
+                <Button type="button" variant="secondary" disabled={savingQuote} onClick={() => void applyAsQuote()}>
+                  <Save size={14} /> {savingQuote ? "Sparar…" : "Använd som pris/offert"}
                 </Button>
+                <p className="text-xs text-slate-500">Sätter priset och sparar en prisspecifikation (PDF) i projektets dokument.</p>
+                {quoteStatus && (
+                  <p className={`text-xs ${quoteStatus.kind === "ok" ? "text-green-700" : "text-red-600"}`}>{quoteStatus.text}</p>
+                )}
               </div>
             )}
           </>
-        ) : (
-          <p className="text-sm text-slate-500">Lägg till gods med mått och vikt för att använda räknesnurran.</p>
         )}
       </div>
     </Panel>
