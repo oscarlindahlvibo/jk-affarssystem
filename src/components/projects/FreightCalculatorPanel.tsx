@@ -44,6 +44,7 @@ export function FreightCalculatorPanel({
   const [sourceName, setSourceName] = useState<string | null>(null);
   const [showMap, setShowMap] = useState(false);
   const [zoneId, setZoneId] = useState("");
+  const [liftRadiusM, setLiftRadiusM] = useState(10);
   const projectCargo = project?.cargo_items;
   const cargoItems: CalcCargo[] = useMemo(
     () => (project ? (projectCargo ?? []).map((cargo, index) => ({ id: cargo.id ?? String(index), description: cargo.description, quantity: cargo.quantity ?? null, length_m: cargo.length_m ?? null, width_m: cargo.width_m ?? null, height_m: cargo.height_m ?? null, weight_ton: cargo.weight_ton ?? null })) : manualCargo),
@@ -98,9 +99,10 @@ export function FreightCalculatorPanel({
       heightMm: inputOverrides.heightMm ? toNumber(inputOverrides.heightMm) : defaultInput.heightMm,
       selectedCategoryId: selectedCategoryId ? Number(selectedCategoryId) : null,
       zoneId: zoneId || null,
+      liftRadiusM,
       ...options,
     }),
-    [defaultInput, distanceKm, inputOverrides, options, selectedCategoryId, zoneId]
+    [defaultInput, distanceKm, inputOverrides, options, selectedCategoryId, zoneId, liftRadiusM]
   );
 
   const result = useMemo(() => calculateFreight(input, freightCalculatorConfig), [input, freightCalculatorConfig]);
@@ -165,7 +167,7 @@ export function FreightCalculatorPanel({
   }
 
   return (
-    <Panel title="Räknesnurra">
+    <Panel title="Räknesnurra" collapsible={Boolean(project)} defaultOpen={false} storageKey="project-freight-calculator">
       <div className="space-y-4">
         {!project && (
           <LtcDropZone
@@ -294,6 +296,24 @@ export function FreightCalculatorPanel({
                 </label>
               ))}
             </div>
+
+            {options.includeCrane && (
+              <div className="rounded-lg border border-border p-3">
+                <div className="flex items-center justify-between text-sm">
+                  <label htmlFor="lift-radius" className="font-medium text-slate-700">Lyftradie</label>
+                  <span className="font-semibold text-slate-900">{liftRadiusM} m</span>
+                </div>
+                <input id="lift-radius" type="range" min={10} max={25} step={1} value={liftRadiusM} onChange={(e) => setLiftRadiusM(Number(e.target.value))} className="mt-2 w-full accent-orange-500" />
+                <div className="mt-1 flex justify-between text-xs text-slate-400"><span>10 m (ingår)</span><span>25 m</span></div>
+                <p className="mt-1 text-xs text-slate-500">
+                  Grundkostnaden för mobilkran räknas på 10 meters lyftradie. Längre radie kan kräva större kran och läggs på som tillägg.
+                </p>
+                {result.radiusInfo?.warning && <p className="mt-1 text-xs text-amber-700">{result.radiusInfo.warning}</p>}
+                {result.radiusInfo && !result.radiusInfo.warning && !result.radiusInfo.extraCraneLabel && (
+                  <p className="mt-1 text-xs text-slate-500">Vald kran räcker även på {liftRadiusM} m, inget tillägg.</p>
+                )}
+              </div>
+            )}
 
             <div className="space-y-2 rounded-lg border border-border p-3">
               <div className="flex flex-wrap items-end gap-3">

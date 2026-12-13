@@ -102,6 +102,8 @@ export function TasksSection({ projectId, tasks }: { projectId: string; tasks: P
   return (
     <Panel
       title="Arbetsordrar / uppgifter"
+      collapsible
+      storageKey="project-tasks"
       action={
         canEdit && (
           <Button variant="secondary" onClick={() => setOpen(true)} className="!px-2.5 !py-1.5">

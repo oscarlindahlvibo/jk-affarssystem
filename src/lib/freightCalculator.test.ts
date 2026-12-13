@@ -76,3 +76,23 @@ describe("krankalkylator", () => {
     expect(lookupCrane(DEFAULT_CRANE_CHART, 0, 0).craneTons).toBeNull();
   });
 });
+
+describe("lyftradie", () => {
+  const withCrane = { ...base, includeCrane: true };
+  it("10 m ger ingen tilläggsrad", () => {
+    const result = calculateFreight({ ...withCrane, liftRadiusM: 10 }, CONFIG);
+    expect(result.lines.some((line) => line.label.startsWith("Tillägg lyftradie"))).toBe(false);
+    expect(result.total).toBe(calculateFreight(withCrane, CONFIG).total);
+  });
+  it("längre radie lägger på mellanskillnaden till större kran", () => {
+    const base10 = calculateFreight(withCrane, CONFIG);
+    const r20 = calculateFreight({ ...withCrane, liftRadiusM: 20 }, CONFIG);
+    const line = r20.lines.find((l) => l.label.startsWith("Tillägg lyftradie 20 m"));
+    expect(line).toBeDefined();
+    expect(r20.total - base10.total).toBeCloseTo(line!.amount);
+    expect(line!.amount).toBeGreaterThan(0);
+  });
+  it("ingen kran, ingen radietillägg", () => {
+    expect(calculateFreight({ ...base, includeCrane: false, liftRadiusM: 25 }, CONFIG).radiusInfo).toBeNull();
+  });
+});

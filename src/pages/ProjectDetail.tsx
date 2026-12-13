@@ -15,6 +15,7 @@ import { MeasurementPanel } from "../components/projects/MeasurementPanel";
 import { ProjectFormModal } from "../components/projects/NewProjectModal";
 import { TransportRuleList } from "../components/projects/TransportRuleList";
 import { FreightCalculatorPanel } from "../components/projects/FreightCalculatorPanel";
+import { QuotePanel } from "../components/projects/QuotePanel";
 import { ProjectClockButton } from "../components/projects/ProjectClockButton";
 import { WorkReportsPanel } from "../components/reports/WorkReportsPanel";
 import { InvoiceBasisPanel } from "../components/reports/InvoiceBasisPanel";
@@ -68,7 +69,7 @@ function FinancePanel({
 
   if (!canEdit) {
     return (
-      <Panel title="Ekonomi">
+      <Panel title="Ekonomi" collapsible storageKey="project-finance" summary={project.price !== null ? money(project.price) : undefined}>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <InfoItem label="Pris / offert" value={money(project.price)} />
           <InfoItem label="Kostnad" value={money(project.cost)} />
@@ -80,7 +81,7 @@ function FinancePanel({
   }
 
   return (
-    <Panel title="Ekonomi">
+    <Panel title="Ekonomi" collapsible storageKey="project-finance" summary={parsedPrice !== null ? money(parsedPrice) : undefined}>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <label className="block text-sm">
           <span className="mb-1 block text-xs text-slate-500">Pris / offert</span>
@@ -454,6 +455,7 @@ export function ProjectDetail() {
             canEdit={permissions.canEditProjectFinance}
             onSave={(patch) => updateProjectFinance(project.id, patch)}
           />
+          {permissions.canEditProjectFinance && <QuotePanel project={project} />}
           <FreightCalculatorPanel project={project} canApplyToFinance={permissions.canEditProjectFinance} />
           <TasksSection projectId={project.id} tasks={project.tasks ?? []} />
           <WorkReportsPanel project={project} />

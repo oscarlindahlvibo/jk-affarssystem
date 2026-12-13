@@ -15,7 +15,7 @@ const STATUS_COLORS: Record<string, string> = {
 export function MeasurementPanel({ link }: { link: MeasurementLink | null | undefined }) {
   if (!link) {
     return (
-      <Panel title="Kopplad ruttmätning">
+      <Panel title="Kopplad ruttmätning" collapsible defaultOpen={false} storageKey="project-measurement">
         <div className="flex flex-col items-center justify-center gap-2 py-8 text-center text-sm text-slate-400">
           <Ruler size={22} />
           Ingen ruttmätning kopplad till projektet ännu.
@@ -30,6 +30,9 @@ export function MeasurementPanel({ link }: { link: MeasurementLink | null | unde
   return (
     <Panel
       title="Kopplad ruttmätning"
+      collapsible
+      defaultOpen={false}
+      storageKey="project-measurement"
       action={
         link.link_to_measurement_map && (
           <a

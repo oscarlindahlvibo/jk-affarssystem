@@ -148,7 +148,7 @@ export function InvoiceBasisPanel({ project }: { project: Project }) {
   const invoicedReports = projectReports.filter((r) => billingOf(r.id)?.invoiced_at);
 
   return (
-    <Panel title="Fakturaunderlag">
+    <Panel title="Fakturaunderlag" collapsible defaultOpen={false} storageKey="project-invoice-basis">
       <div className="space-y-5">
         {message && (
           <div role={message.kind === "error" ? "alert" : "status"} className={`rounded-lg border px-3 py-2 text-sm ${message.kind === "error" ? "border-red-200 bg-red-50 text-red-700" : "border-green-200 bg-green-50 text-green-700"}`}>

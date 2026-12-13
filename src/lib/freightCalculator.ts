@@ -32,7 +32,10 @@ export interface CranePrice {
   establishmentNorthCost: number;
 }
 
-import { DEFAULT_CRANE_CHART, type CraneChart } from "./craneChart";
+import { DEFAULT_CRANE_CHART, lookupCrane, type CraneChart } from "./craneChart";
+
+/** Lyftradien som grundkostnaden för mobilkran räknas på. */
+export const BASE_LIFT_RADIUS_M = 10;
 import { NORDIC_REGIONS } from "./nordicMapData";
 
 const regionKeys = (prefix: string) => Object.keys(NORDIC_REGIONS).filter((key) => key.startsWith(prefix));
@@ -99,6 +102,8 @@ export interface FreightCalculationInput {
   siteDelivery: boolean;
   establishmentNorth: boolean;
   zoneId?: string | null;
+  /** Lyftradie i meter (avstånd kran–last). Grundkostnaden gäller 10 m; längre radie kan kräva större kran. */
+  liftRadiusM?: number;
 }
 
 export interface FreightCostLine {
@@ -122,6 +127,7 @@ export interface FreightCalculationResult {
   lines: FreightCostLine[];
   zone: FreightZone | null;
   zoneWarning: string | null;
+  radiusInfo: { neededCraneTons: number; extraCraneLabel: string | null; warning: string | null } | null;
   total: number;
 }
 
@@ -534,6 +540,25 @@ export function calculateFreight(input: FreightCalculationInput, config: Freight
   if (input.siteDelivery) lines.push({ label: "Leverans på site", amount: withMargin(config.extraCosts.siteDelivery, config) });
   if (permit) lines.push({ label: "Dispens", amount: withMargin(config.extraCosts.permit, config) });
   if (crane) lines.push({ label: `Grundkostnad mobilkran (${crane.crane})`, amount: withMargin(crane.cost, config) });
+  // Tillägg för lyftradie: grundpriset gäller 10 m. Längre radie kan kräva en större kran än vikten ensam; mellanskillnaden
+  // mot den kran som valts på vikt läggs på (aldrig avdrag).
+  let radiusInfo: FreightCalculationResult["radiusInfo"] = null;
+  const liftRadius = input.liftRadiusM ?? BASE_LIFT_RADIUS_M;
+  if (crane && liftRadius > BASE_LIFT_RADIUS_M) {
+    const lookup = lookupCrane(config.craneChart ?? DEFAULT_CRANE_CHART, craneWeight / 1000, liftRadius);
+    if (lookup.craneTons === null) {
+      radiusInfo = { neededCraneTons: 0, extraCraneLabel: null, warning: lookup.warning ?? "Lyftradien ingår inte i krankalkylatorn. Bedöm kran och pris manuellt." };
+    } else {
+      const sorted = [...config.cranes].sort((a, b) => parseInt(a.crane) - parseInt(b.crane));
+      const needed = sorted.find((row) => parseInt(row.crane) >= lookup.craneTons!) ?? sorted[sorted.length - 1];
+      if (needed && needed.cost > crane.cost) {
+        lines.push({ label: `Tillägg lyftradie ${liftRadius} m (${needed.crane} i stället för ${crane.crane})`, amount: withMargin(needed.cost - crane.cost, config) });
+        radiusInfo = { neededCraneTons: lookup.craneTons, extraCraneLabel: needed.crane, warning: null };
+      } else {
+        radiusInfo = { neededCraneTons: lookup.craneTons, extraCraneLabel: null, warning: null };
+      }
+    }
+  }
   const zone = input.zoneId ? config.zones.find((candidate) => candidate.id === input.zoneId) ?? null : null;
   let zoneWarning: string | null = null;
   if (zone) {
@@ -552,6 +577,7 @@ export function calculateFreight(input: FreightCalculationInput, config: Freight
     lines,
     zone,
     zoneWarning,
+    radiusInfo,
     total: lines.reduce((sum, line) => sum + line.amount, 0),
   };
 }

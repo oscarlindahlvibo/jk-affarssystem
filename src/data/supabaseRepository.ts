@@ -221,3 +221,18 @@ export async function saveFreightCalculator(config: FreightCalculatorConfig, ent
   });
   assertResult(logResult.error, "Kunde inte spara ändringsloggen");
 }
+
+// Offertunderlag (kostnad + utpris per post). Tabellen är låst till ekonomibehörig personal via RLS.
+export async function loadProjectQuote(projectId: string): Promise<{ lines: unknown; valid_days: number; notes: string | null } | null> {
+  const { data, error } = await client().from("project_quotes").select("lines, valid_days, notes").eq("project_id", projectId).maybeSingle();
+  assertResult(error, "Kunde inte läsa offertunderlaget");
+  return data as { lines: unknown; valid_days: number; notes: string | null } | null;
+}
+
+export async function saveProjectQuote(orgId: string, projectId: string, quote: { lines: unknown; valid_days: number; notes: string }, profileId: string) {
+  const { error } = await client().from("project_quotes").upsert(
+    { org_id: orgId, project_id: projectId, lines: quote.lines, valid_days: quote.valid_days, notes: quote.notes || null, updated_by: profileId, updated_at: new Date().toISOString() },
+    { onConflict: "project_id" }
+  );
+  assertResult(error, "Kunde inte spara offertunderlaget");
+}

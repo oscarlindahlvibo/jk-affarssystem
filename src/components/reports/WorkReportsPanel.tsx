@@ -41,6 +41,8 @@ export function WorkReportsPanel({ project }: { project: Project }) {
   return (
     <Panel
       title="Rapporterat arbete"
+      collapsible
+      storageKey="project-work-reports"
       action={
         <Button type="button" variant="secondary" className="!px-2.5 !py-1.5" onClick={() => setEditing("new")}>
           <Plus size={14} /> Rapportera arbete
