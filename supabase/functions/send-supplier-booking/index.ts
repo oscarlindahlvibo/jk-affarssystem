@@ -87,7 +87,7 @@ function emailContent(project: DbRow, locations: DbRow[], cargo: DbRow[], suppli
       ["Beskrivning", item.description], ["Längd", display(item.length_m, " m")],
       ["Bredd", display(item.width_m, " m")], ["Höjd", display(item.height_m, " m")],
       ["Vikt", display(item.weight_ton, " ton")], ["Antal kollin", item.quantity],
-      ["Lyftpunkter", item.lift_points], ["Ritningsreferens", item.drawing_reference],
+      ["Lyftpunkter", item.lift_points], ["Ritningsreferens", item.drawing_reference], ["Godsmärkning", item.marking],
       ["Övrig teknisk information", item.technical_info],
     ];
     return `<div style="margin-top:12px;border:1px solid #e2e8f0;border-radius:6px;overflow:hidden">
@@ -116,8 +116,8 @@ function emailContent(project: DbRow, locations: DbRow[], cargo: DbRow[], suppli
     ["Källdokument", project.source_document_ref],
     ["Transportörens ordernummer", project.carrier_order_number],
     ["Leveransvillkor", project.delivery_terms],
-    ["Särskilda krav", project.special_requirements],
   ];
+  const specialRequirements = String(project.special_requirements ?? "").trim();
   const visibleRows = transportRows.filter(([, value]) => value !== null && value !== undefined && value !== "");
   const greeting = supplier.contact_person ? `Hej ${supplier.contact_person},` : "Hej,";
   const transportHtml = visibleRows.map(([label, value]) => `
@@ -129,6 +129,7 @@ function emailContent(project: DbRow, locations: DbRow[], cargo: DbRow[], suppli
         <div style="padding:26px">
           <p>${escapeHtml(greeting)}</p><p>Här kommer en transportbokning från JK Projektlogistik. Bekräfta bokningen eller återkom med frågor genom att svara på detta mejl.</p>
           <h2 style="font-size:17px;margin:26px 0 8px">Transportinformation</h2><table style="width:100%;border-collapse:collapse">${transportHtml}</table>
+          ${specialRequirements ? `<div style="margin-top:18px;padding:12px 14px;background:#fff7ed;border:1px solid #fdba74;border-radius:6px"><div style="font-weight:700;color:#9a3412">Särskilda krav / övrig information till transportören</div><div style="margin-top:6px;white-space:pre-wrap">${escapeHtml(specialRequirements)}</div></div>` : ""}
           <h2 style="font-size:17px;margin:26px 0 8px">Gods</h2>
           ${cargoHtml || "<p>Ingen godsinformation registrerad.</p>"}
           <p style="margin-top:26px">Med vänlig hälsning<br><strong>JK Projektlogistik AB</strong><br><a href="mailto:${escapeHtml(REPLY_TO_EMAIL)}">${escapeHtml(REPLY_TO_EMAIL)}</a></p>
@@ -139,11 +140,12 @@ function emailContent(project: DbRow, locations: DbRow[], cargo: DbRow[], suppli
     greeting,
     "", "Här kommer en transportbokning från JK Projektlogistik. Bekräfta bokningen eller återkom med frågor genom att svara på detta mejl.",
     "", "TRANSPORTINFORMATION", ...visibleRows.map(([label, value]) => `${label}: ${value}`),
+    ...(specialRequirements ? ["", "SÄRSKILDA KRAV / ÖVRIG INFORMATION TILL TRANSPORTÖREN", specialRequirements] : []),
     "", "GODS", ...cargo.map((item, index) => [
       `${index + 1}. ${display(item.description)}`,
       `Längd: ${display(item.length_m, " m")} | Bredd: ${display(item.width_m, " m")} | Höjd: ${display(item.height_m, " m")}`,
       `Vikt: ${display(item.weight_ton, " ton")} | Antal kollin: ${display(item.quantity)}`,
-      `Lyftpunkter: ${display(item.lift_points)} | Ritningsreferens: ${display(item.drawing_reference)}`,
+      `Lyftpunkter: ${display(item.lift_points)} | Ritningsreferens: ${display(item.drawing_reference)}${item.marking ? ` | Godsmärkning: ${item.marking}` : ""}`,
       `Övrig teknisk information: ${display(item.technical_info)}`,
     ].join("\n")),
     "", "Med vänlig hälsning", "JK Projektlogistik AB", REPLY_TO_EMAIL,

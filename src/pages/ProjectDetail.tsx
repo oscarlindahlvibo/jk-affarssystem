@@ -419,6 +419,7 @@ export function ProjectDetail() {
                       <InfoItem label="Antal kollin" value={item.quantity} />
                       <InfoItem label="Lyftpunkter" value={item.lift_points} />
                       <InfoItem label="Ritningsreferens" value={item.drawing_reference} />
+                      <InfoItem label="Godsmärkning" value={item.marking} />
                       {item.technical_info && (
                         <div className="col-span-full">
                           <div className="text-xs text-slate-500">Övrig teknisk information</div>

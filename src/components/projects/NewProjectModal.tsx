@@ -49,6 +49,7 @@ type CargoDraft = {
   quantity: string;
   liftPoints: string;
   drawingReference: string;
+  marking: string;
   technicalInfo: string | null;
 };
 
@@ -62,6 +63,7 @@ function blankCargoDraft(): CargoDraft {
     quantity: "",
     liftPoints: "",
     drawingReference: "",
+    marking: "",
     technicalInfo: null,
   };
 }
@@ -77,6 +79,7 @@ function cargoToDraft(cargo: CargoItem): CargoDraft {
     quantity: cargo.quantity?.toString() ?? "",
     liftPoints: cargo.lift_points ?? "",
     drawingReference: cargo.drawing_reference ?? "",
+    marking: cargo.marking ?? "",
     technicalInfo: cargo.technical_info ?? null,
   };
 }
@@ -303,6 +306,7 @@ export function ProjectFormModal({ open, onClose, project }: { open: boolean; on
         quantity: numOrNull(row.quantity),
         lift_points: row.liftPoints || null,
         drawing_reference: row.drawingReference || null,
+        marking: row.marking.trim() || null,
         technical_info: row.technicalInfo,
       }));
   }
@@ -819,6 +823,9 @@ export function ProjectFormModal({ open, onClose, project }: { open: boolean; on
                   </Field>
                   <Field label="Ritningsreferens">
                     <input className={inputClass} value={row.drawingReference} onChange={(e) => updateCargoRow(index, { drawingReference: e.target.value })} />
+                  </Field>
+                  <Field label="Godsmärkning (skrivs på fraktsedeln)">
+                    <input className={inputClass} value={row.marking} onChange={(e) => updateCargoRow(index, { marking: e.target.value })} />
                   </Field>
                 </div>
               </div>

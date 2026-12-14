@@ -113,6 +113,11 @@ export async function generateCmrPdf(project: Project) {
     .filter(Boolean)
     .join("\n");
   const carrier = "JK Projektlogistik AB\nÅseda, 36430.\nSweden.";
+  // Ruta 7: den transportör/leverantör som tilldelats uppdraget.
+  const assigned = project.suppliers?.length ? project.suppliers : project.supplier ? [project.supplier] : [];
+  const successiveCarriers = assigned
+    .map((supplier) => supplier.company_name)
+    .join("\n");
   const takingOver = [
     `Place / Plats: ${safe(loading?.name)}`,
     `Address / Adress: ${safe(loading?.address)}`,
@@ -190,7 +195,7 @@ export async function generateCmrPdf(project: Project) {
       maxChars: 47,
       fontSize: 7,
     });
-    drawTextBox(page, font, "7. Successive carriers / Efterföljande transportörer", "-", right, 558, columnWidth, 56, {
+    drawTextBox(page, font, "7. Successive carriers / Efterföljande transportörer", successiveCarriers || "-", right, 558, columnWidth, 56, {
       maxChars: 47,
       fontSize: 7.1,
     });
@@ -201,7 +206,7 @@ export async function generateCmrPdf(project: Project) {
     drawTextBox(page, font, "8. Carrier's reservations and observations / Transportörens förbehåll", "", right, 502, columnWidth, 56, {
       maxChars: 47,
     });
-    drawTextBox(page, font, "5. Sender's instructions / Avsändarens instruktioner", project.special_requirements ?? "-", left, 428, columnWidth, 74, {
+    drawTextBox(page, font, "5. Sender's instructions / Avsändarens instruktioner (särskilda krav)", project.special_requirements ?? "-", left, 428, columnWidth, 74, {
       maxChars: 52,
       fontSize: 7,
     });
@@ -232,7 +237,7 @@ export async function generateCmrPdf(project: Project) {
       for (const column of columns) {
         page.drawRectangle({ x: column.x, y, width: column.w, height: rowHeight, borderColor: border, borderWidth: 0.65 });
       }
-      page.drawText(project.customer_reference ?? project.project_number, { x: left + 4, y: y + 14, size: 6.8, font });
+      if (cargo.marking?.trim()) page.drawText(cargo.marking.trim().slice(0, 28), { x: left + 4, y: y + 14, size: 6.8, font });
       page.drawText(safe(cargo.quantity), { x: 145, y: y + 14, size: 7.2, font });
       const goodsText = [cargo.description, cargo.technical_info].filter(Boolean).join(" - ");
       splitLines(goodsText, 25).slice(0, 2).forEach((line, lineIndex) => page.drawText(line, { x: 235, y: y + 15 - lineIndex * 8, size: 6.6, font }));
@@ -299,16 +304,19 @@ export async function generateCmrPdf(project: Project) {
   return pdfBlob(await pdf.save());
 }
 
-function setText(form: ReturnType<PDFDocument["getForm"]>, name: string, value: string | number | null | undefined) {
+function setText(form: ReturnType<PDFDocument["getForm"]>, name: string, value: string | number | null | undefined, fontSize?: number) {
   try {
-    form.getTextField(name).setText(safe(value));
+    const field = form.getTextField(name);
+    if (fontSize) field.setFontSize(fontSize);
+    field.setText(value === null || value === undefined ? "" : String(value));
   } catch {
     // Some templates may differ slightly; skip missing fields.
   }
 }
 
 function setDropdown(form: ReturnType<PDFDocument["getForm"]>, name: string, value: string | number | null | undefined) {
-  const nextValue = safe(value);
+  if (value === null || value === undefined || value === "") return;
+  const nextValue = String(value);
   try {
     const dropdown = form.getDropdown(name);
     try {
@@ -337,36 +345,60 @@ export async function generateDomesticWaybillPdf(project: Project) {
   const unloading = location(project, "lossning");
   const cargoItems = project.cargo_items ?? [];
 
-  setText(
-    form,
-    "transportföretag",
-    project.suppliers?.map((supplier) => supplier.company_name).join(" / ") || project.supplier?.company_name || "JK Projektlogistik AB"
-  );
-  setText(form, "adressnamn", loading?.company_name || project.customer?.company_name);
-  setText(form, "gatuadress", loading?.address ?? loading?.name);
-  setText(form, "postadress", loading?.name);
-  setText(form, "telefon", loading?.contact_phone ?? project.contact_person?.phone ?? project.contact_person?.mobile);
-  setText(form, "kundnummer", project.customer_reference ?? project.project_number);
-  setText(form, "mottagare", unloading?.company_name || unloading?.name);
-  setText(form, "bestämmelsoert", unloading?.address ?? unloading?.name);
-  setText(form, "leveransaavvisning", unloading?.contact_name ? `${unloading.contact_name} ${unloading.contact_phone ?? ""}` : unloading?.contact_phone);
-  setText(form, "fraktsedelnummer", project.project_number);
-  setText(form, "utsdkriftdatum", today());
-  setText(form, "avs ref", project.source_document_ref ?? project.customer_reference ?? project.project_number);
-  setText(form, "Text17", project.special_requirements);
+  // Fraktsedeln utfärdas av JK. JK:s interna projektnummer ska inte stå på dokumentet.
+  setText(form, "transportföretag", "JK Projektlogistik", 8);
+  setText(form, "adressnamn", loading?.company_name || project.customer?.company_name, 9);
+  setText(form, "gatuadress", loading?.address ?? loading?.name, 9);
+  setText(form, "postadress", loading?.name, 9);
+  setText(form, "telefon", loading?.contact_phone ?? project.contact_person?.phone ?? project.contact_person?.mobile, 9);
+  setText(form, "kundnummer", project.customer_reference, 9);
+  // "Till"-rutan: mindre text så adress och namn ryms utan att skära.
+  setText(form, "mottagare", unloading?.company_name || unloading?.name, 8);
+  setText(form, "bestämmelsoert", unloading?.address ?? unloading?.name, 8);
+  setText(form, "leveransaavvisning", unloading?.contact_name ? `${unloading.contact_name} ${unloading.contact_phone ?? ""}` : unloading?.contact_phone, 8);
+  setText(form, "fraktsedelnummer", "");
+  setText(form, "utsdkriftdatum", today(), 9);
+  setText(form, "avs ref", project.source_document_ref ?? project.customer_reference, 9);
+  setText(form, "Text17", "");
   setDropdown(form, "transp inst", project.transport_type);
 
   cargoItems.slice(0, 5).forEach((cargo, index) => {
     const row = index + 1;
-    setText(form, `godsmärk ${row}`, project.customer_reference ?? project.project_number);
-    setText(form, `varuslag ${row}`, cargo.description);
-    setText(form, `vikt ${row}`, weightKg(cargo));
-    setText(form, `volym ${row}`, volume(cargo));
+    // Godsmärkning är bara det som skrivits in manuellt på godsraden. Inget fylls i automatiskt.
+    setText(form, `godsmärk ${row}`, cargo.marking?.trim() ?? "", 9);
+    setText(form, `varuslag ${row}`, cargo.description, 9);
+    setText(form, `vikt ${row}`, weightKg(cargo), 9);
+    setText(form, `volym ${row}`, volume(cargo), 9);
     setDropdown(form, `kolliant ${row}`, cargo.quantity ?? 1);
     setDropdown(form, `kollislag ${row}`, "kolli");
   });
 
+  // Mallens egna knappar (Rensa / Skriv ut) hör inte hemma på en färdig fraktsedel.
+  for (const buttonName of ["rensa", "Skriv ut"]) {
+    try {
+      form.removeField(form.getButton(buttonName));
+    } catch {
+      // Knappen finns inte i just den här mallversionen.
+    }
+  }
+
   form.flatten();
+
+  // Tillägg/särskilda krav skrivs i den fria rutan under kodfälten (mallen har inget eget fält för det).
+  const additions = (project.special_requirements ?? "").trim();
+  if (additions) {
+    const page = pdf.getPage(0);
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+    const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+    const x = 342;
+    let y = 528;
+    page.drawText("Tillägg:", { x, y, size: 7, font: bold });
+    y -= 9.5;
+    for (const line of additions.split(/\r?\n/).flatMap((row) => splitLines(row, 52)).slice(0, 5)) {
+      page.drawText(line, { x, y, size: 7, font });
+      y -= 9;
+    }
+  }
   return pdfBlob(await pdf.save());
 }
 

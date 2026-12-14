@@ -130,6 +130,8 @@ export interface CargoItem {
   quantity: number | null;
   lift_points: string | null;
   drawing_reference: string | null;
+  /** Godsmärkning som skrivs på fraktsedeln. Fylls i manuellt. */
+  marking?: string | null;
   technical_info: string | null;
 }
 
