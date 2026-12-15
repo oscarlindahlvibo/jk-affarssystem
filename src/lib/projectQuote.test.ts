@@ -21,3 +21,24 @@ describe("offert", () => {
     expect((await PDFDocument.load(await createQuotePdf(info, many))).getPageCount()).toBeGreaterThan(1);
   });
 });
+
+import { calculateFreight, DEFAULT_FREIGHT_CALCULATOR_CONFIG } from "./freightCalculator";
+import { freightResultToQuoteLines, mergeCalculatorIntoQuote } from "./freightQuoteMapping";
+
+describe("räknesnurra → offertunderlag", () => {
+  const input = { distanceKm: 300, weightKg: 12000, lengthMm: 8000, widthMm: 2600, heightMm: 3200, includeCrane: true, cityVtlMobileCrane: false, siteInspection: true, siteDelivery: false, establishmentNorth: false };
+  it("grupperar per kategori och summerar kostnad och pris", () => {
+    const result = calculateFreight(input, DEFAULT_FREIGHT_CALCULATOR_CONFIG);
+    const lines = freightResultToQuoteLines(result);
+    expect(lines.reduce((s, l) => s + (l.price ?? 0), 0)).toBe(result.total);
+    expect(lines.reduce((s, l) => s + (l.cost ?? 0), 0)).toBe(result.costTotal);
+    expect(lines.map((l) => l.category)).toEqual(expect.arrayContaining(["Transport", "Avlyft", "Övriga kostnader"]));
+  });
+  it("en ny överföring ersätter tidigare rader men behåller manuella", () => {
+    const result = calculateFreight(input, DEFAULT_FREIGHT_CALCULATOR_CONFIG);
+    const first = mergeCalculatorIntoQuote([{ id: "manual", category: "Övriga kostnader", description: "Egen post", cost: 100, price: 200 }], freightResultToQuoteLines(result));
+    const second = mergeCalculatorIntoQuote(first, freightResultToQuoteLines(result));
+    expect(second.length).toBe(first.length);
+    expect(second.some((l) => l.id === "manual")).toBe(true);
+  });
+});

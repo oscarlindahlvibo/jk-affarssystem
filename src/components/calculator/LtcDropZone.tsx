@@ -1,7 +1,7 @@
 import { useRef, useState, type DragEvent } from "react";
 import { FileUp, Loader2, Sparkles } from "lucide-react";
 import { isSupabaseConfigured } from "../../lib/supabase";
-import { extractPdfRows, parseLtcOrder, rowsToText, type ParsedLtcItem } from "../../lib/ltcParse";
+import { extractPdfRows, parseLtcOrder, rowsToText, type ParsedLtcItem, type ParsedLtcOrder } from "../../lib/ltcParse";
 import {
   analyzePdfForAi, estimateAiCost, fetchAiQuote, interpretWithAi, mapAiOrderToParsed, needsAiFallback, renderPdfPages, type AiQuote,
 } from "../../lib/aiInterpretation";
@@ -39,7 +39,21 @@ interface AiOffer {
 
 // Släpp en LTC/order-PDF för att fylla i godsrader i räknesnurran utan att skapa ett projekt.
 // Vanlig textläsning först; AI-tolkning (debiteras per sida) erbjuds när texten saknas eller blev fel.
-export function LtcDropZone({ onCargo, allowAi }: { onCargo: (cargo: CalcCargo[], fileName: string) => void; allowAi: boolean }) {
+/** Leveransadressen ur dokumentet som en sökbar text, eller null om den saknas. */
+export function deliveryQuery(order: ParsedLtcOrder | undefined): string | null {
+  if (!order) return null;
+  const parts = [order.deliveryAddress, [order.deliveryPostnr, order.deliveryCity].filter(Boolean).join(" "), order.deliveryCountry].filter((part): part is string => Boolean(part && part.trim()));
+  return parts.length > 0 ? parts.join(", ") : null;
+}
+
+/** Avsändar-/lastningsadressen ur dokumentet som en sökbar text, eller null om den saknas. */
+export function loadingQuery(order: ParsedLtcOrder | undefined): string | null {
+  if (!order) return null;
+  const parts = [order.senderAddress, [order.senderPostnr, order.senderCity].filter(Boolean).join(" "), order.senderCountry].filter((part): part is string => Boolean(part && part.trim()));
+  return parts.length > 0 ? parts.join(", ") : null;
+}
+
+export function LtcDropZone({ onCargo, allowAi }: { onCargo: (cargo: CalcCargo[], fileName: string, delivery: string | null, loading: string | null) => void; allowAi: boolean }) {
   const [dragging, setDragging] = useState(false);
   const depth = useRef(0);
   const input = useRef<HTMLInputElement>(null);
@@ -87,7 +101,7 @@ export function LtcDropZone({ onCargo, allowAi }: { onCargo: (cargo: CalcCargo[]
         await prepareAi(file, "Hittade inga godsrader i dokumentet.");
         return;
       }
-      onCargo(itemsToCargo(parsed.items), file.name);
+      onCargo(itemsToCargo(parsed.items), file.name, deliveryQuery(parsed), loadingQuery(parsed));
       setMessage(`${parsed.items.length} godsrader inlästa från ${file.name}. Kontrollera måtten.`);
     } catch {
       await prepareAi(file, "Dokumentet kunde inte läsas som PDF.");
@@ -103,12 +117,13 @@ export function LtcDropZone({ onCargo, allowAi }: { onCargo: (cargo: CalcCargo[]
       const images = await renderPdfPages(file, quote.max_pages_per_request, pageNumbers);
       if (!requestIds.current.has(file.name + file.size)) requestIds.current.set(file.name + file.size, crypto.randomUUID());
       const result = await interpretWithAi(file, images, requestIds.current.get(file.name + file.size)!);
-      const items = result.orders.flatMap((order) => mapAiOrderToParsed(order, result.raw_text ?? "").items);
+      const mapped = result.orders.map((order) => mapAiOrderToParsed(order, result.raw_text ?? ""));
+      const items = mapped.flatMap((order) => order.items);
       if (items.length === 0) {
         setMessage("AI hittade inga godsrader. Fyll i uppgifterna manuellt.");
         return;
       }
-      onCargo(itemsToCargo(items), file.name);
+      onCargo(itemsToCargo(items), file.name, deliveryQuery(mapped.find((order) => deliveryQuery(order))), loadingQuery(mapped.find((order) => loadingQuery(order))));
       setMessage(`AI-tolkade ${result.pages} ${result.pages === 1 ? "sida" : "sidor"} och hittade ${items.length} godsrader. Kontrollera alla uppgifter noga.`);
     } catch (error) {
       setMessage(`${error instanceof Error && error.message ? error.message : "AI-tolkningen misslyckades."} Ingen debitering har gjorts.`);

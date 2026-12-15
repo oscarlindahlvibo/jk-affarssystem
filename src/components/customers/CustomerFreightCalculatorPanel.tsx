@@ -1,13 +1,12 @@
 import { useMemo, useState } from "react";
 import { Calculator, Info } from "lucide-react";
 import { useStore } from "../../data/store";
-import { calculateFreight, type FreightCalculationInput } from "../../lib/freightCalculator";
+import { calculateFreight, parseSwedishNumber, type FreightCalculationInput } from "../../lib/freightCalculator";
 import { Field, inputClass } from "../ui/Field";
 import { Panel } from "../ui/Panel";
 
 function toNumber(value: string): number {
-  const parsed = Number(value.replace(",", "."));
-  return Number.isFinite(parsed) ? parsed : 0;
+  return parseSwedishNumber(value) ?? Number.NaN;
 }
 
 function money(value: number) {
@@ -51,7 +50,7 @@ export function CustomerFreightCalculatorPanel() {
       <div className="space-y-4">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           <Field label="Avstånd (km)">
-            <input inputMode="decimal" className={inputClass} value={distanceKm} onChange={(e) => setDistanceKm(e.target.value)} placeholder="270" />
+            <input inputMode="decimal" className={inputClass} value={distanceKm} onChange={(e) => setDistanceKm(e.target.value)} placeholder="0" />
           </Field>
           <Field label="Vikt (kg)">
             <input inputMode="decimal" className={inputClass} value={weightKg} onChange={(e) => setWeightKg(e.target.value)} placeholder="12000" />
@@ -75,8 +74,8 @@ export function CustomerFreightCalculatorPanel() {
         <Field label="Leverans utanför Sverige">
           <select className={inputClass} value={zoneId} onChange={(e) => setZoneId(e.target.value)}>
             <option value="">Sverige</option>
-            {freightCalculatorConfig.zones.filter((zone) => zone.cost !== null).map((zone) => (
-              <option key={zone.id} value={zone.id}>{zone.country}, {zone.name}</option>
+            {freightCalculatorConfig.zones.map((zone) => (
+              <option key={zone.id} value={zone.id}>{zone.country}, {zone.name}{zone.cost === null ? " (pris lämnas på förfrågan)" : ""}</option>
             ))}
           </select>
         </Field>
@@ -88,6 +87,13 @@ export function CustomerFreightCalculatorPanel() {
         {result && (
           result.warning ? (
             <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{result.warning}</div>
+          ) : !result.complete ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              Det här behöver bedömas av JK – skicka en bokningsförfrågan så återkommer vi med pris.
+              <ul className="mt-1 list-disc pl-5 text-xs">
+                {result.issues.filter((issue) => issue.severity === "error").map((issue) => <li key={issue.code}>{issue.message}</li>)}
+              </ul>
+            </div>
           ) : (
             <div className="rounded-lg border border-border">
               <div className="border-b border-border p-3">
@@ -102,11 +108,11 @@ export function CustomerFreightCalculatorPanel() {
                   {result.requirements.vtl && "VTL · "}
                   {result.requirements.permit && "Dispens · "}
                   {result.requirements.routeCheck && "Vägrekning · "}
-                  {result.crane ? `Mobilkran ${result.crane.crane}` : ""}
+                  {result.effectiveCrane ? `Mobilkran ${result.effectiveCrane.label}` : ""}
                 </div>
               </div>
               <div className="flex items-center justify-between bg-slate-50 px-3 py-3 text-sm font-semibold text-slate-900">
-                <span>Uppskattad kostnad</span>
+                <span>Uppskattad kostnad (exkl. moms)</span>
                 <span>{money(result.total)}</span>
               </div>
             </div>

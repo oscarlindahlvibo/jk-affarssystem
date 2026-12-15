@@ -88,7 +88,7 @@ export async function createFreightQuotePdf(info: FreightQuoteInfo, input: Freig
     result.requirements.vtl && "VTL",
     result.requirements.permit && "Dispens",
     result.requirements.routeCheck && "Vägrekning",
-    result.crane && `Mobilkran ${result.crane.crane}`,
+    result.effectiveCrane && `Mobilkran ${result.effectiveCrane.label}`,
     result.zone && `Leverans ${result.zone.country}, ${result.zone.name}`,
   ].filter(Boolean) as string[];
   if (extras.length > 0) {

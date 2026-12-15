@@ -96,3 +96,105 @@ describe("lyftradie", () => {
     expect(calculateFreight({ ...base, includeCrane: false, liftRadiusM: 25 }, CONFIG).radiusInfo).toBeNull();
   });
 });
+
+import { craneClassTons, parseSwedishNumber } from "./freightCalculator";
+
+describe("motorn: lägsta totalpris och fullständighet", () => {
+  it("automatvalet väljer lägsta totalpris, inte lägsta grundfrakt (32 ton, 4 050 mm, 300 km)", () => {
+    const input = { ...base, weightKg: 32000, heightMm: 4050 };
+    const auto = calculateFreight(input, CONFIG);
+    const totals = auto.vehicleCandidates.filter((c) => c.possible).map((c) => c.total as number);
+    expect(auto.total).toBe(Math.min(...totals));
+  });
+  it("raderna summerar exakt till totalen och är hela kronor", () => {
+    const result = calculateFreight({ ...base, includeCrane: true, siteInspection: true, siteDelivery: true, zoneId: "dk-jylland" }, CONFIG);
+    expect(result.lines.every((line) => Number.isInteger(line.amount))).toBe(true);
+    expect(result.total).toBe(result.lines.reduce((sum, line) => sum + line.amount, 0));
+  });
+  it("redovisar kostnad, vinst och verklig marginal", () => {
+    const result = calculateFreight(base, CONFIG);
+    expect(result.costTotal).toBeLessThan(result.total);
+    expect(result.profit).toBe(result.total - result.costTotal);
+    expect(result.marginPercent).toBeCloseTo((result.profit / result.total) * 100, 5);
+  });
+  it("tomma eller ogiltiga värden ger tydliga fel och ofullständigt pris", () => {
+    const empty = calculateFreight({ ...base, weightKg: 0, lengthMm: 0, widthMm: 0, heightMm: 0 }, CONFIG);
+    expect(empty.complete).toBe(false);
+    expect(empty.issues.map((i) => i.code)).toEqual(expect.arrayContaining(["missing-weight", "missing-dimensions"]));
+    const bad = calculateFreight({ ...base, weightKg: Number.NaN }, CONFIG);
+    expect(bad.complete).toBe(false);
+    expect(bad.issues.some((i) => i.code === "invalid-weightKg")).toBe(true);
+    expect(calculateFreight({ ...base, distanceKm: -5 }, CONFIG).complete).toBe(false);
+  });
+  it("saknat zonpris gör priset ofullständigt", () => {
+    const result = calculateFreight({ ...base, zoneId: "no-2" }, CONFIG);
+    expect(result.complete).toBe(false);
+    expect(result.issues.some((i) => i.code === "zone-price-missing")).toBe(true);
+    expect(calculateFreight({ ...base, zoneId: "finns-inte" }, CONFIG).complete).toBe(false);
+  });
+  it("hela vikten över största ekipage ger ingen rekommendation", () => {
+    const result = calculateFreight({ ...base, weightKg: 90000 }, CONFIG);
+    expect(result.selectedCategory).toBeNull();
+    expect(result.complete).toBe(false);
+  });
+});
+
+describe("motorn: kran utan tyst ersättning", () => {
+  const withCrane = { ...base, includeCrane: true, siteInspection: false, siteDelivery: false };
+  it("54 ton på 25 m kräver 500 ton men största prissatta är 250 – ofullständigt, ingen tyst ersättning", () => {
+    const result = calculateFreight({ ...withCrane, weightKg: 54000, liftRadiusM: 25 }, CONFIG);
+    expect(result.complete).toBe(false);
+    expect(result.issues.some((i) => i.code === "crane-too-small")).toBe(true);
+    expect(result.radiusInfo?.warning).toContain("500");
+  });
+  it("kranen som krävs är inte billigare än den för vikten även om prislistan är platt", () => {
+    const flat = { ...CONFIG, cranes: CONFIG.cranes.map((c) => ({ ...c, cost: 10000 })) };
+    const result = calculateFreight({ ...withCrane, weightKg: 10000, liftRadiusM: 20 }, flat);
+    expect(result.effectiveCrane?.tons).toBeGreaterThan(70);
+    expect(result.effectiveCrane?.upgraded).toBe(true);
+    expect(result.issues.some((i) => i.code === "crane-upgrade-free")).toBe(true);
+  });
+  it("liten last ger minsta kran med upplysning, inte ingen kran", () => {
+    const result = calculateFreight({ ...withCrane, weightKg: 1000, liftRadiusM: 12 }, CONFIG);
+    expect(result.crane?.crane).toBe("70 ton");
+    expect(result.issues.some((i) => i.code === "crane-below-min")).toBe(true);
+  });
+  it("etablering följer den kran som faktiskt krävs", () => {
+    const result = calculateFreight({ ...withCrane, weightKg: 54000, liftRadiusM: 12, establishmentNorth: true }, CONFIG);
+    const est = result.lines.find((l) => l.code === "establishment")!;
+    const expected = Math.round((result.effectiveCrane!.establishmentNorthCost) * (1 + CONFIG.margin));
+    expect(est.amount).toBe(expected);
+  });
+  it("krannamn utan tydlig klass tolkas inte och ger varning", () => {
+    const custom = { ...CONFIG, cranes: CONFIG.cranes.map((c, i) => (i === 0 ? { ...c, crane: "Ny kran" } : c)) };
+    const result = calculateFreight({ ...withCrane, weightKg: 6000, liftRadiusM: 20 }, custom);
+    expect(result.issues.some((i) => i.code === "crane-class-unknown")).toBe(true);
+    expect(craneClassTons({ ...CONFIG.cranes[0], crane: "LTM 1130" })).toBeNull();
+    expect(craneClassTons({ ...CONFIG.cranes[0], crane: "LTM 1130", tons: 130 })).toBe(130);
+    expect(craneClassTons({ ...CONFIG.cranes[0], crane: "70,5 ton" })).toBe(70.5);
+  });
+  it("tyngsta enskilda lyft och redskap styr kranen, inte hela godsvikten", () => {
+    const whole = calculateFreight({ ...withCrane, weightKg: 24000, liftRadiusM: 15 }, CONFIG);
+    const single = calculateFreight({ ...withCrane, weightKg: 24000, liftWeightKg: 8000, liftRigKg: 500, liftRadiusM: 15 }, CONFIG);
+    expect(single.effectiveCrane!.tons!).toBeLessThan(whole.effectiveCrane!.tons!);
+  });
+  it("storstadstillägget ingår inte utan kran", () => {
+    const result = calculateFreight({ ...base, cityVtlMobileCrane: true, includeCrane: false }, CONFIG);
+    expect(result.lines.some((l) => l.code === "cityVtl")).toBe(false);
+  });
+  it("lyftradie utanför tabellen blockerar", () => {
+    const result = calculateFreight({ ...withCrane, liftRadiusM: 40 }, CONFIG);
+    expect(result.complete).toBe(false);
+  });
+});
+
+describe("parseSwedishNumber", () => {
+  it("läser svenska tal och avvisar skräp", () => {
+    expect(parseSwedishNumber("12 000")).toBe(12000);
+    expect(parseSwedishNumber("12 000,5")).toBe(12000.5);
+    expect(parseSwedishNumber("")).toBeNull();
+    expect(parseSwedishNumber("abc")).toBeNull();
+    expect(parseSwedishNumber("1-2")).toBeNull();
+    expect(parseSwedishNumber("-5")).toBe(-5);
+  });
+});

@@ -236,3 +236,51 @@ export async function saveProjectQuote(orgId: string, projectId: string, quote: 
   );
   assertResult(error, "Kunde inte spara offertunderlaget");
 }
+
+// Sparade räknesnurra-beräkningar (se migration 0041). RLS: skaparen ser sina egna, kollegor ser de som delats.
+export interface FreightCalculationRow {
+  id: string;
+  org_id: string;
+  created_by: string;
+  created_by_name: string;
+  name: string;
+  project_id: string | null;
+  customer_id: string | null;
+  form: unknown;
+  input: unknown;
+  summary: unknown;
+  total: number;
+  complete: boolean;
+  share_org: boolean;
+  share_customer: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function listFreightCalculations(): Promise<FreightCalculationRow[]> {
+  const { data, error } = await client().from("freight_calculations").select("*").order("created_at", { ascending: false }).limit(200);
+  assertResult(error, "Kunde inte läsa sparade beräkningar");
+  return (data ?? []) as FreightCalculationRow[];
+}
+
+export async function insertFreightCalculation(row: Omit<FreightCalculationRow, "id" | "created_at" | "updated_at">): Promise<FreightCalculationRow> {
+  const { data, error } = await client().from("freight_calculations").insert(row).select("*").single();
+  assertResult(error, "Kunde inte spara beräkningen");
+  return data as FreightCalculationRow;
+}
+
+export async function updateFreightCalculation(id: string, patch: Partial<Pick<FreightCalculationRow, "name" | "customer_id" | "share_org" | "share_customer">>) {
+  const { error } = await client().from("freight_calculations").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+  assertResult(error, "Kunde inte ändra delningen");
+}
+
+export async function deleteFreightCalculation(id: string) {
+  const { error } = await client().from("freight_calculations").delete().eq("id", id);
+  assertResult(error, "Kunde inte ta bort beräkningen");
+}
+
+export async function listCustomerFreightCalculations(): Promise<Array<{ id: string; name: string; created_at: string; created_by_name: string; summary: unknown }>> {
+  const { data, error } = await client().rpc("list_customer_freight_calculations");
+  assertResult(error, "Kunde inte läsa delade beräkningar");
+  return (data ?? []) as Array<{ id: string; name: string; created_at: string; created_by_name: string; summary: unknown }>;
+}

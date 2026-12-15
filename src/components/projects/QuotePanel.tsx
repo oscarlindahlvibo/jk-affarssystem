@@ -2,10 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { FileText, Loader2, Plus, Save, Trash2 } from "lucide-react";
 import { useAuth } from "../../lib/auth";
 import { useStore } from "../../data/store";
-import { loadProjectQuote, saveProjectQuote } from "../../data/supabaseRepository";
 import { isSupabaseConfigured } from "../../lib/supabase";
 import { isCentralDriveEnabled, uploadCentralDriveFile } from "../../lib/centralDrive";
 import { QUOTE_CATEGORIES, createQuotePdf, defaultQuote, quoteTotals, type ProjectQuoteData, type QuoteCategory, type QuoteLine } from "../../lib/projectQuote";
+import { QUOTE_UPDATED_EVENT, readProjectQuote, writeProjectQuote } from "../../lib/projectQuoteStorage";
 import type { Project } from "../../types";
 import { Button } from "../ui/Button";
 import { inputClass } from "../ui/Field";
@@ -21,20 +21,6 @@ function money(value: number) {
   return `${Math.round(value).toLocaleString("sv-SE")} kr`;
 }
 
-function normalize(raw: { lines: unknown; valid_days?: number; notes?: string | null } | null): ProjectQuoteData {
-  if (!raw || !Array.isArray(raw.lines) || raw.lines.length === 0) return defaultQuote();
-  const lines = (raw.lines as Partial<QuoteLine>[]).map((line) => ({
-    id: line.id ?? crypto.randomUUID(),
-    category: (QUOTE_CATEGORIES as readonly string[]).includes(line.category ?? "") ? (line.category as QuoteCategory) : "Övriga kostnader",
-    description: line.description ?? "",
-    cost: typeof line.cost === "number" ? line.cost : null,
-    price: typeof line.price === "number" ? line.price : null,
-  }));
-  return { lines, valid_days: raw.valid_days ?? 30, notes: raw.notes ?? "" };
-}
-
-const localKey = (projectId: string) => `jk-project-quote-${projectId}`;
-
 // Offertunderlag på ekonomifliken, oberoende av räknesnurran. Kostnad är internt; PDF-offerten visar bara utpris.
 export function QuotePanel({ project }: { project: Project }) {
   const { currentProfile } = useAuth();
@@ -47,13 +33,24 @@ export function QuotePanel({ project }: { project: Project }) {
 
   useEffect(() => {
     let active = true;
-    const read = isSupabaseConfigured
-      ? loadProjectQuote(project.id)
-      : Promise.resolve(JSON.parse(window.localStorage.getItem(localKey(project.id)) ?? "null"));
-    read
-      .then((raw) => { if (active) { setQuote(normalize(raw)); setLoaded(true); } })
-      .catch((error) => { if (active) { setStatus({ kind: "error", text: error instanceof Error ? error.message : "Kunde inte läsa offertunderlaget." }); setLoaded(true); } });
-    return () => { active = false; };
+    const load = (fromEvent: boolean) =>
+      readProjectQuote(project.id)
+        .then((next) => {
+          if (!active) return;
+          setQuote(next);
+          setLoaded(true);
+          if (fromEvent) {
+            setDirty(false);
+            setStatus({ kind: "ok", text: "Offertunderlaget uppdaterades från räknesnurran." });
+          }
+        })
+        .catch((error) => { if (active) { setStatus({ kind: "error", text: error instanceof Error ? error.message : "Kunde inte läsa offertunderlaget." }); setLoaded(true); } });
+    void load(false);
+    const onUpdated = (event: Event) => {
+      if ((event as CustomEvent<{ projectId?: string }>).detail?.projectId === project.id) void load(true);
+    };
+    window.addEventListener(QUOTE_UPDATED_EVENT, onUpdated);
+    return () => { active = false; window.removeEventListener(QUOTE_UPDATED_EVENT, onUpdated); };
   }, [project.id]);
 
   const totals = useMemo(() => quoteTotals(quote.lines), [quote.lines]);
@@ -68,12 +65,7 @@ export function QuotePanel({ project }: { project: Project }) {
   }
 
   async function persist() {
-    if (isSupabaseConfigured) {
-      if (!currentProfile) throw new Error("Du måste vara inloggad.");
-      await saveProjectQuote(project.org_id, project.id, quote, currentProfile.id);
-    } else {
-      window.localStorage.setItem(localKey(project.id), JSON.stringify(quote));
-    }
+    await writeProjectQuote(project.org_id, project.id, quote, currentProfile?.id ?? null);
     setDirty(false);
   }
 

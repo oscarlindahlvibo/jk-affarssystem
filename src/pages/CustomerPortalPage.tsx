@@ -28,6 +28,7 @@ import { Panel } from "../components/ui/Panel";
 import { ChangePasswordModal } from "../components/users/ChangePasswordModal";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import { CustomerFreightCalculatorPanel } from "../components/customers/CustomerFreightCalculatorPanel";
+import { SharedFreightCalculationsPanel } from "../components/customers/SharedFreightCalculationsPanel";
 import { formatDateAndTime, formatDateTime } from "../lib/format";
 import { calculateRouteDistance } from "../lib/routeDistance";
 import { generateShippingDocument, shippingDocumentFileName, type ShippingDocumentKind } from "../lib/shippingDocuments";
@@ -583,6 +584,7 @@ export function CustomerPortalPage() {
         </Panel>
 
         <aside className="space-y-4">
+          {customer?.freight_calculator_enabled && <SharedFreightCalculationsPanel customerId={customer.id} />}
           {customer?.freight_calculator_enabled && <CustomerFreightCalculatorPanel />}
 
           <Panel title="Mina bokningar">

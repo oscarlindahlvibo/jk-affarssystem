@@ -143,7 +143,18 @@ export async function searchAddressSuggestions(query: string): Promise<AddressSu
   }
 }
 
+// Provar hela adressen först och sedan allt grövre ("gata, postnr ort" → "postnr ort"), så att en gatuadress
+// som saknas i kartdatan ändå ger orten i stället för att avbryta beräkningen.
 async function geocode(query: string): Promise<Coordinates | null> {
+  const parts = query.split(",").map((part) => part.trim()).filter(Boolean);
+  for (let start = 0; start < parts.length; start += 1) {
+    const found = await geocodeOne(parts.slice(start).join(", "));
+    if (found) return found;
+  }
+  return findLocalPlace(query.trim());
+}
+
+async function geocodeOne(query: string): Promise<Coordinates | null> {
   const trimmed = query.trim();
   if (!trimmed) return null;
   try {
@@ -183,9 +194,9 @@ async function geocode(query: string): Promise<Coordinates | null> {
       }
     }
   } catch {
-    // Fall back to local place lookup below.
+    // Prova nästa grövre sökning.
   }
-  return findLocalPlace(trimmed);
+  return null;
 }
 
 function haversineKm(a: Coordinates, b: Coordinates) {

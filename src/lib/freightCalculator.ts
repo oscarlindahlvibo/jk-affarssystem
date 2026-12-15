@@ -28,6 +28,8 @@ export interface CranePrice {
   minWeightKg: number;
   rangeLabel: string;
   crane: string;
+  /** Kranklass i ton. Saknas fältet läses klassen ur namnet ("160 ton"); namn utan tydlig klass kan inte kontrolleras mot lyfttabellen. */
+  tons?: number;
   cost: number;
   establishmentNorthCost: number;
 }
@@ -104,16 +106,50 @@ export interface FreightCalculationInput {
   zoneId?: string | null;
   /** Lyftradie i meter (avstånd kran–last). Grundkostnaden gäller 10 m; längre radie kan kräva större kran. */
   liftRadiusM?: number;
+  /** Tyngsta enskilda lyft i kg. Saknas värdet används hela godsvikten. */
+  liftWeightKg?: number;
+  /** Lyftredskap (stroppar, ok, krokblock) i kg. Saknas värdet används fordonskategorins kranviktbuffert. */
+  liftRigKg?: number;
+  /** Antal lyft (påverkar tiden, inte kranklassen). Bara upplysning i beräkningen. */
+  liftCount?: number;
 }
+
+export type FreightLineCode =
+  | "transport" | "followVehicle" | "vtl" | "cityVtl" | "routeCheck" | "siteInspection" | "siteDelivery"
+  | "permit" | "crane" | "craneUpgrade" | "zone" | "establishment";
 
 export interface FreightCostLine {
   label: string;
+  /** Pris i hela kronor (inklusive påslag). */
   amount: number;
+  /** Stabil kod för koppling till offert m.m. */
+  code?: FreightLineCode;
+  /** JK:s kostnad före påslag, i hela kronor. */
+  cost?: number;
+}
+
+export type IssueSeverity = "error" | "warning" | "info";
+
+export interface CalcIssue {
+  code: string;
+  severity: IssueSeverity;
+  message: string;
+  /** error = priset är ofullständigt och bör inte användas som offert utan manuell bedömning. */
+  field?: string;
+}
+
+export interface EffectiveCrane {
+  label: string;
+  tons: number | null;
+  cost: number;
+  establishmentNorthCost: number;
+  /** Kranen är större än vad vikten ensam kräver. */
+  upgraded: boolean;
 }
 
 export interface FreightCalculationResult {
   selectedCategory: FreightCategory | null;
-  vehicleCandidates: Array<{ category: FreightCategory; possible: boolean; transportCost: number; reason?: string }>;
+  vehicleCandidates: Array<{ category: FreightCategory; possible: boolean; transportCost: number; reason?: string; total: number | null }>;
   warning: string | null;
   categoryOverrideWarning: string | null;
   requirements: {
@@ -128,7 +164,16 @@ export interface FreightCalculationResult {
   zone: FreightZone | null;
   zoneWarning: string | null;
   radiusInfo: { neededCraneTons: number; extraCraneLabel: string | null; warning: string | null } | null;
+  /** Den kran som faktiskt krävs (kan vara större än `crane`, som är kranen för vikten). */
+  effectiveCrane: EffectiveCrane | null;
+  issues: CalcIssue[];
+  /** Falskt när något måste bedömas manuellt (pris eller kapacitet saknas). */
+  complete: boolean;
   total: number;
+  costTotal: number;
+  profit: number;
+  /** Verklig marginal (pris − kostnad) / pris, i procent. Påslaget i inställningarna är något annat. */
+  marginPercent: number | null;
 }
 
 export const DEFAULT_FREIGHT_CALCULATOR_CONFIG: FreightCalculatorConfig = {
@@ -276,6 +321,7 @@ const CRANE_CHANGE_LABELS: Array<[keyof CranePrice, string]> = [
   ["minWeightKg", "Brytpunkt vikt"],
   ["rangeLabel", "Viktintervall"],
   ["crane", "Kran"],
+  ["tons", "Kranklass (ton)"],
   ["cost", "Lossningskostnad"],
   ["establishmentNorthCost", "Etablering norr"],
 ];
@@ -433,7 +479,7 @@ export function collectFreightCalculatorChanges(
     }
     if (!previous || !next) continue;
     for (const [key, label] of CRANE_CHANGE_LABELS) {
-      addChange(changes, `cranes.${index}.${key}`, `Mobilkran ${rowLabel}: ${label}`, previous[key], next[key]);
+      addChange(changes, `cranes.${index}.${key}`, `Mobilkran ${rowLabel}: ${label}`, previous[key] ?? null, next[key] ?? null);
     }
   }
 
@@ -448,136 +494,319 @@ function hasWideSurcharge(category: FreightCategory): boolean {
   return category.wideLoadSurcharge ?? (!isServiceCategory(category) && category.id <= 5);
 }
 
-function withMargin(value: number, config: FreightCalculatorConfig) {
-  return value * (1 + config.margin);
+/** Läser ett tal som skrivits på svenska ("12 000", "12,5"). Tomt eller ogiltigt ger null. */
+export function parseSwedishNumber(text: string): number | null {
+  const cleaned = text.replace(/[\s  ]/g, "").replace(",", ".");
+  if (cleaned === "") return null;
+  if (!/^-?\d*\.?\d+$/.test(cleaned)) return null;
+  const value = Number(cleaned);
+  return Number.isFinite(value) ? value : null;
 }
 
-function withDmtAndMargin(value: number, config: FreightCalculatorConfig) {
-  return (value + value * config.dmt) * (1 + config.margin);
+/** Kranklass i ton: explicit fält, annars "<tal> ton" i namnet. Annat namn ger null (klassen kan inte avgöras). */
+export function craneClassTons(row: CranePrice): number | null {
+  if (typeof row.tons === "number" && Number.isFinite(row.tons) && row.tons > 0) return row.tons;
+  const match = /(\d+(?:[.,]\d+)?)\s*(?:ton|t)\b/i.exec(row.crane);
+  return match ? Number(match[1].replace(",", ".")) : null;
 }
 
-function pricedTransport(category: FreightCategory, distanceKm: number, config: FreightCalculatorConfig, widthMm: number) {
+interface Priced {
+  price: number;
+  cost: number;
+}
+
+function withMargin(value: number, config: FreightCalculatorConfig): Priced {
+  return { price: value * (1 + config.margin), cost: value };
+}
+
+function withDmtAndMargin(value: number, config: FreightCalculatorConfig): Priced {
+  const cost = value + value * config.dmt;
+  return { price: cost * (1 + config.margin), cost };
+}
+
+function scale(priced: Priced, factor: number): Priced {
+  return { price: priced.price * factor, cost: priced.cost * factor };
+}
+
+function pricedTransport(category: FreightCategory, distanceKm: number, config: FreightCalculatorConfig, widthMm: number): Priced {
   const distance10Km = distanceKm / 10;
   const isService = isServiceCategory(category);
   const per10Km = isService ? withMargin(category.pricePer10Km, config) : withDmtAndMargin(category.pricePer10Km, config);
   const fixedUnder200 = withMargin(category.fixedUnder200Km, config);
   const fixedSurcharge = isService ? withMargin(category.fixedSurcharge, config) : withDmtAndMargin(category.fixedSurcharge, config);
-  const base = distance10Km < 20 ? fixedUnder200 + fixedSurcharge : distance10Km * per10Km + fixedSurcharge;
-  const wideIncrease = hasWideSurcharge(category) && widthMm > config.wideLoadThresholdMm ? 1 + config.wideLoadTransportIncrease : 1;
-  return base * wideIncrease;
+  const base: Priced =
+    distance10Km < 20
+      ? { price: fixedUnder200.price + fixedSurcharge.price, cost: fixedUnder200.cost + fixedSurcharge.cost }
+      : { price: distance10Km * per10Km.price + fixedSurcharge.price, cost: distance10Km * per10Km.cost + fixedSurcharge.cost };
+  return hasWideSurcharge(category) && widthMm > config.wideLoadThresholdMm ? scale(base, 1 + config.wideLoadTransportIncrease) : base;
 }
 
-function routeCheckCost(category: FreightCategory, input: FreightCalculationInput, config: FreightCalculatorConfig) {
+function routeCheckNeeded(category: FreightCategory, input: FreightCalculationInput) {
   const needsHeight = category.routeHeightMm !== null && input.heightMm > category.routeHeightMm;
   const needsWidth = category.routeWidthMm !== null && input.widthMm > category.routeWidthMm;
-  if (!needsHeight && !needsWidth) return 0;
+  return needsHeight || needsWidth;
+}
+
+function routeCheckPriced(category: FreightCategory, input: FreightCalculationInput, config: FreightCalculatorConfig): Priced {
   const distance10Km = input.distanceKm / 10;
   const per10Km = withDmtAndMargin(category.routeCheckPer10Km, config);
   const fixedUnder200 = withMargin(category.routeCheckUnder200Km, config);
-  const base = distance10Km < 20 ? fixedUnder200 : distance10Km * per10Km;
-  const wideIncrease = hasWideSurcharge(category) && input.widthMm > config.wideLoadThresholdMm ? 1 + config.wideLoadRouteCheckIncrease : 1;
-  return base * wideIncrease;
+  const base: Priced = distance10Km < 20 ? fixedUnder200 : scale(per10Km, distance10Km);
+  return hasWideSurcharge(category) && input.widthMm > config.wideLoadThresholdMm ? scale(base, 1 + config.wideLoadRouteCheckIncrease) : base;
 }
 
-function possibleReason(category: FreightCategory, input: FreightCalculationInput) {
-  if (category.maxWeightKg !== null && input.weightKg + category.weightBufferKg > category.maxWeightKg) return "Vikt";
-  if (category.maxLengthMm !== null && input.lengthMm > category.maxLengthMm) return "Längd";
-  if (category.maxWidthMm !== null && input.widthMm > category.maxWidthMm) return "Bredd";
-  if (category.maxHeightMm !== null && input.heightMm > category.maxHeightMm) return "Höjd";
-  return null;
+function possibleReasons(category: FreightCategory, input: FreightCalculationInput): string[] {
+  const reasons: string[] = [];
+  if (category.maxWeightKg !== null && input.weightKg + category.weightBufferKg > category.maxWeightKg) reasons.push("Vikt");
+  if (category.maxLengthMm !== null && input.lengthMm > category.maxLengthMm) reasons.push("Längd");
+  if (category.maxWidthMm !== null && input.widthMm > category.maxWidthMm) reasons.push("Bredd");
+  if (category.maxHeightMm !== null && input.heightMm > category.maxHeightMm) reasons.push("Höjd");
+  return reasons;
+}
+
+function validateInput(input: FreightCalculationInput): CalcIssue[] {
+  const issues: CalcIssue[] = [];
+  const numeric: Array<[keyof FreightCalculationInput, string]> = [
+    ["distanceKm", "Avstånd"], ["weightKg", "Vikt"], ["lengthMm", "Längd"], ["widthMm", "Bredd"], ["heightMm", "Höjd"],
+  ];
+  for (const [key, label] of numeric) {
+    const value = input[key];
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+      issues.push({ code: `invalid-${key}`, severity: "error", field: key, message: `${label} är ogiltigt. Ange ett tal som är noll eller större.` });
+    }
+  }
+  if (issues.length > 0) return issues;
+  if (input.weightKg <= 0) issues.push({ code: "missing-weight", severity: "error", field: "weightKg", message: "Vikt saknas. Fyll i lastens vikt." });
+  if (input.lengthMm <= 0 || input.widthMm <= 0 || input.heightMm <= 0) {
+    issues.push({ code: "missing-dimensions", severity: "error", field: "dimensions", message: "Mått saknas. Fyll i längd, bredd och höjd." });
+  }
+  if (input.distanceKm <= 0) issues.push({ code: "missing-distance", severity: "warning", field: "distanceKm", message: "Avstånd är 0 km. Priset gäller då som för en kort transport." });
+  return issues;
+}
+
+interface CranePlan {
+  base: CranePrice | null;
+  effective: EffectiveCrane | null;
+  upgradeLabel: string | null;
+  neededTons: number | null;
+  issues: CalcIssue[];
+}
+
+function planCrane(craneWeightKg: number, radiusM: number, config: FreightCalculatorConfig): CranePlan {
+  const issues: CalcIssue[] = [];
+  const priced = [...config.cranes].sort((a, b) => a.minWeightKg - b.minWeightKg);
+  if (priced.length === 0) {
+    issues.push({ code: "no-cranes", severity: "error", field: "crane", message: "Det finns inga prissatta mobilkranar i inställningarna." });
+    return { base: null, effective: null, upgradeLabel: null, neededTons: null, issues };
+  }
+  const byWeight = [...priced].reverse().find((row) => craneWeightKg >= row.minWeightKg) ?? null;
+  const base = byWeight ?? priced[0];
+  if (!byWeight) {
+    issues.push({ code: "crane-below-min", severity: "info", field: "crane", message: `Lyftvikten är under prislistans lägsta intervall (${priced[0].minWeightKg} kg). Minsta kran (${priced[0].crane}) används.` });
+  }
+  const baseTons = craneClassTons(base);
+  const asEffective = (row: CranePrice, upgraded: boolean): EffectiveCrane => ({ label: row.crane, tons: craneClassTons(row), cost: row.cost, establishmentNorthCost: row.establishmentNorthCost, upgraded });
+
+  const chart = config.craneChart ?? DEFAULT_CRANE_CHART;
+  const lookup = lookupCrane(chart, craneWeightKg / 1000, radiusM);
+  if (lookup.craneTons === null) {
+    issues.push({ code: "crane-chart-missing", severity: "error", field: "crane", message: lookup.warning ?? "Lyfttabellen saknar värde för vikten och radien. Bedöm kran och pris manuellt." });
+    return { base, effective: asEffective(base, false), upgradeLabel: null, neededTons: null, issues };
+  }
+  const needed = lookup.craneTons;
+  if (baseTons === null) {
+    issues.push({ code: "crane-class-unknown", severity: "warning", field: "crane", message: `Kranklassen för "${base.crane}" kan inte läsas. Skriv t.ex. "100 ton" i namnet så kan lyfttabellen kontrolleras.` });
+    return { base, effective: asEffective(base, false), upgradeLabel: null, neededTons: needed, issues };
+  }
+  if (baseTons >= needed) return { base, effective: asEffective(base, false), upgradeLabel: null, neededTons: needed, issues };
+
+  const larger = priced
+    .map((row) => ({ row, tons: craneClassTons(row) }))
+    .filter((entry): entry is { row: CranePrice; tons: number } => entry.tons !== null && entry.tons >= needed)
+    .sort((a, b) => a.tons - b.tons || a.row.cost - b.row.cost)[0];
+  if (!larger) {
+    const biggest = priced
+      .map((row) => ({ row, tons: craneClassTons(row) }))
+      .filter((entry): entry is { row: CranePrice; tons: number } => entry.tons !== null)
+      .sort((a, b) => b.tons - a.tons)[0];
+    issues.push({
+      code: "crane-too-small",
+      severity: "error",
+      field: "crane",
+      message: `Lyftet kräver ungefär ${needed} tons kran men största prissatta kran är ${biggest ? biggest.row.crane : "okänd"}. Kranpriset är ofullständigt – bedöm manuellt.`,
+    });
+    return { base, effective: asEffective(biggest?.row ?? base, true), upgradeLabel: null, neededTons: needed, issues };
+  }
+  if (larger.row.cost <= base.cost) {
+    issues.push({ code: "crane-upgrade-free", severity: "warning", field: "crane", message: `Lyftet kräver ${larger.row.crane} men den kostar inte mer än ${base.crane} i prislistan. Kontrollera prislistan.` });
+  }
+  return { base, effective: asEffective(larger.row, true), upgradeLabel: larger.row.crane, neededTons: needed, issues };
+}
+
+interface Scenario {
+  lines: FreightCostLine[];
+  issues: CalcIssue[];
+  requirements: FreightCalculationResult["requirements"];
+  crane: CranePrice | null;
+  effectiveCrane: EffectiveCrane | null;
+  radiusInfo: FreightCalculationResult["radiusInfo"];
+  zone: FreightZone | null;
+  total: number;
+  costTotal: number;
+}
+
+function buildScenario(input: FreightCalculationInput, config: FreightCalculatorConfig, category: FreightCategory): Scenario {
+  const serviceFollow = config.categories.find((candidate) => candidate.id === 10);
+  const serviceVtl = config.categories.find((candidate) => candidate.id === 11);
+  const issues: CalcIssue[] = [];
+  const lines: FreightCostLine[] = [];
+  const add = (code: FreightLineCode, label: string, priced: Priced) => {
+    lines.push({ code, label, amount: Math.round(priced.price), cost: Math.round(priced.cost) });
+  };
+
+  const followVehicle = input.widthMm > config.followVehicleWidthMm || input.weightKg + 2000 > config.followVehicleWeightKg;
+  const vtl = input.widthMm > config.vtlWidthMm || Boolean(category.vtlWeightThresholdKg && input.weightKg + category.weightBufferKg > category.vtlWeightThresholdKg);
+  const permit =
+    (category.permitWidthMm !== null && input.widthMm > category.permitWidthMm) ||
+    (category.permitWeightKg !== null && input.weightKg > category.permitWeightKg);
+  const routeCheck = routeCheckNeeded(category, input);
+
+  add("transport", "Grundkostnad transport", pricedTransport(category, input.distanceKm, config, input.widthMm));
+  if (followVehicle) {
+    if (serviceFollow) add("followVehicle", "Följebil", pricedTransport(serviceFollow, input.distanceKm, config, input.widthMm));
+    else issues.push({ code: "no-follow-tariff", severity: "error", field: "followVehicle", message: "Följebil krävs men tariff saknas i inställningarna." });
+  }
+  if (vtl) {
+    if (serviceVtl) add("vtl", "VTL", pricedTransport(serviceVtl, input.distanceKm, config, input.widthMm));
+    else issues.push({ code: "no-vtl-tariff", severity: "error", field: "vtl", message: "VTL krävs men tariff saknas i inställningarna." });
+  }
+  if (input.cityVtlMobileCrane) {
+    if (input.includeCrane) add("cityVtl", "VTL tillägg mobilkran storstad", withMargin(config.extraCosts.cityVtlMobileCrane, config));
+    else issues.push({ code: "city-vtl-without-crane", severity: "info", field: "cityVtlMobileCrane", message: "Storstadstillägget gäller mobilkran och ingår inte eftersom kran är avstängd." });
+  }
+  if (routeCheck) add("routeCheck", "Vägrekning", routeCheckPriced(category, input, config));
+  if (input.siteInspection) add("siteInspection", "Besiktning av site", withMargin(config.extraCosts.siteInspection, config));
+  if (input.siteDelivery) add("siteDelivery", "Leverans på site", withMargin(config.extraCosts.siteDelivery, config));
+  if (permit) add("permit", "Dispens", withMargin(config.extraCosts.permit, config));
+
+  let crane: CranePrice | null = null;
+  let effectiveCrane: EffectiveCrane | null = null;
+  let radiusInfo: FreightCalculationResult["radiusInfo"] = null;
+  if (input.includeCrane) {
+    const liftRadius = input.liftRadiusM ?? BASE_LIFT_RADIUS_M;
+    const liftWeight = (input.liftWeightKg && input.liftWeightKg > 0 ? input.liftWeightKg : input.weightKg) + (input.liftRigKg ?? category.craneWeightBufferKg);
+    const plan = planCrane(liftWeight, liftRadius, config);
+    issues.push(...plan.issues);
+    crane = plan.base;
+    effectiveCrane = plan.effective;
+    if (plan.base) {
+      add("crane", `Grundkostnad mobilkran (${plan.base.crane})`, withMargin(plan.base.cost, config));
+    }
+    let extraLabel: string | null = null;
+    if (plan.base && plan.effective && plan.upgradeLabel && plan.effective.cost > plan.base.cost) {
+      const label =
+        liftRadius > BASE_LIFT_RADIUS_M
+          ? `Tillägg lyftradie ${liftRadius} m (${plan.effective.label} i stället för ${plan.base.crane})`
+          : `Tillägg kranklass (${plan.effective.label} i stället för ${plan.base.crane})`;
+      add("craneUpgrade", label, withMargin(plan.effective.cost - plan.base.cost, config));
+      extraLabel = plan.effective.label;
+    }
+    const blocking = plan.issues.find((issue) => issue.severity === "error");
+    radiusInfo = { neededCraneTons: plan.neededTons ?? 0, extraCraneLabel: extraLabel, warning: blocking?.message ?? null };
+  }
+
+  const zone = input.zoneId ? config.zones.find((candidate) => candidate.id === input.zoneId) ?? null : null;
+  if (input.zoneId && !zone) {
+    issues.push({ code: "zone-unknown", severity: "error", field: "zone", message: "Vald leveranszon finns inte längre i inställningarna." });
+  } else if (zone) {
+    if (zone.cost === null) {
+      issues.push({ code: "zone-price-missing", severity: "error", field: "zone", message: `Pris för ${zone.country}, ${zone.name} är inte inlagt ännu – fyll i det under Inställningar → Räknesnurra. Summan är ofullständig.` });
+    } else if (zone.cost > 0) {
+      add("zone", `Leverans ${zone.country}, ${zone.name}`, { price: zone.cost, cost: zone.cost });
+    }
+  }
+  if (input.establishmentNorth) {
+    if (effectiveCrane) add("establishment", "Etableringskostnad mobilkran", withMargin(effectiveCrane.establishmentNorthCost, config));
+    else issues.push({ code: "establishment-without-crane", severity: "info", field: "establishmentNorth", message: "Etablering norr gäller mobilkran och ingår inte eftersom kran är avstängd." });
+  }
+
+  const order: FreightLineCode[] = ["transport", "followVehicle", "vtl", "cityVtl", "routeCheck", "siteInspection", "siteDelivery", "permit", "crane", "craneUpgrade", "zone", "establishment"];
+  lines.sort((a, b) => order.indexOf(a.code!) - order.indexOf(b.code!));
+  return {
+    lines,
+    issues,
+    requirements: { followVehicle, vtl, cityVtlMobileCrane: input.cityVtlMobileCrane && input.includeCrane, permit, routeCheck },
+    crane,
+    effectiveCrane,
+    radiusInfo,
+    zone,
+    total: lines.reduce((sum, line) => sum + line.amount, 0),
+    costTotal: lines.reduce((sum, line) => sum + (line.cost ?? 0), 0),
+  };
 }
 
 export function calculateFreight(input: FreightCalculationInput, config: FreightCalculatorConfig): FreightCalculationResult {
+  const inputIssues = validateInput(input);
+  const safeInput: FreightCalculationInput = inputIssues.some((issue) => issue.code.startsWith("invalid-"))
+    ? { ...input, distanceKm: 0, weightKg: 0, lengthMm: 0, widthMm: 0, heightMm: 0 }
+    : input;
   const vehicleCategories = config.categories.filter((category) => !isServiceCategory(category));
+  const scenarios = new Map<number, Scenario>();
   const vehicleCandidates = vehicleCategories.map((category) => {
-    const reason = possibleReason(category, input);
+    const reasons = possibleReasons(category, safeInput);
+    const possible = reasons.length === 0;
+    let total: number | null = null;
+    if (possible) {
+      const scenario = buildScenario(safeInput, config, category);
+      scenarios.set(category.id, scenario);
+      total = scenario.total;
+    }
     return {
       category,
-      possible: !reason,
-      transportCost: pricedTransport(category, input.distanceKm, config, input.widthMm),
-      reason: reason ?? undefined,
+      possible,
+      transportCost: Math.round(pricedTransport(category, safeInput.distanceKm, config, safeInput.widthMm).price),
+      reason: reasons.length > 0 ? reasons.join(", ") : undefined,
+      total,
     };
   });
   const possible = vehicleCandidates.filter((candidate) => candidate.possible);
-  const selectedOverride = input.selectedCategoryId
-    ? vehicleCandidates.find((candidate) => candidate.category.id === input.selectedCategoryId) ?? null
-    : null;
-  const selected =
-    selectedOverride && selectedOverride.possible
-      ? selectedOverride
-      : [...possible].sort((a, b) => a.transportCost - b.transportCost)[0] ?? null;
+  const selectedOverride = input.selectedCategoryId ? vehicleCandidates.find((candidate) => candidate.category.id === input.selectedCategoryId) ?? null : null;
+  const cheapest = [...possible].sort((a, b) => (a.total ?? Infinity) - (b.total ?? Infinity) || a.transportCost - b.transportCost)[0] ?? null;
+  const selected = selectedOverride && selectedOverride.possible ? selectedOverride : cheapest;
   const selectedCategory = selected?.category ?? null;
+  const scenario = selectedCategory ? scenarios.get(selectedCategory.id) ?? null : null;
   const categoryOverrideWarning =
     selectedOverride && !selectedOverride.possible
       ? `Vald fordonskategori kan inte användas för lasten (${selectedOverride.reason}). Rekommendationen används istället.`
       : null;
-  const serviceFollow = config.categories.find((category) => category.id === 10);
-  const serviceVtl = config.categories.find((category) => category.id === 11);
 
-  const followVehicle = input.widthMm > config.followVehicleWidthMm || input.weightKg + 2000 > config.followVehicleWeightKg;
-  const vtl =
-    input.widthMm > config.vtlWidthMm ||
-    Boolean(selectedCategory?.vtlWeightThresholdKg && input.weightKg + selectedCategory.weightBufferKg > selectedCategory.vtlWeightThresholdKg);
-  const permit = Boolean(
-    selectedCategory &&
-      ((selectedCategory.permitWidthMm !== null && input.widthMm > selectedCategory.permitWidthMm) ||
-        (selectedCategory.permitWeightKg !== null && input.weightKg > selectedCategory.permitWeightKg))
-  );
-  const routeCheck = selectedCategory ? routeCheckCost(selectedCategory, input, config) > 0 : false;
+  const issues: CalcIssue[] = [...inputIssues];
+  if (categoryOverrideWarning) issues.push({ code: "category-override", severity: "warning", field: "category", message: categoryOverrideWarning });
+  if (input.selectedCategoryId && !selectedOverride) issues.push({ code: "category-unknown", severity: "warning", field: "category", message: "Vald fordonskategori finns inte längre. Rekommendationen används istället." });
+  const warning = selectedCategory ? null : "Angiven vikt eller mått överskrider tillåtna värden. Kontakta JK Projektlogistik AB.";
+  if (warning && !inputIssues.some((issue) => issue.severity === "error")) issues.push({ code: "no-vehicle", severity: "error", field: "category", message: warning });
+  if (scenario) issues.push(...scenario.issues);
 
-  const craneWeight = input.weightKg + (selectedCategory?.craneWeightBufferKg ?? 0);
-  const crane = input.includeCrane
-    ? [...config.cranes].sort((a, b) => b.minWeightKg - a.minWeightKg).find((row) => craneWeight >= row.minWeightKg) ?? null
-    : null;
-
-  const lines: FreightCostLine[] = [];
-  if (selectedCategory) lines.push({ label: "Grundkostnad transport", amount: selected?.transportCost ?? 0 });
-  if (followVehicle && serviceFollow) lines.push({ label: "Följebil", amount: pricedTransport(serviceFollow, input.distanceKm, config, input.widthMm) });
-  if (vtl && serviceVtl) lines.push({ label: "VTL", amount: pricedTransport(serviceVtl, input.distanceKm, config, input.widthMm) });
-  if (input.cityVtlMobileCrane) lines.push({ label: "VTL tillägg mobilkran storstad", amount: withMargin(config.extraCosts.cityVtlMobileCrane, config) });
-  if (routeCheck && selectedCategory) lines.push({ label: "Vägrekning", amount: routeCheckCost(selectedCategory, input, config) });
-  if (input.siteInspection) lines.push({ label: "Besiktning av site", amount: withMargin(config.extraCosts.siteInspection, config) });
-  if (input.siteDelivery) lines.push({ label: "Leverans på site", amount: withMargin(config.extraCosts.siteDelivery, config) });
-  if (permit) lines.push({ label: "Dispens", amount: withMargin(config.extraCosts.permit, config) });
-  if (crane) lines.push({ label: `Grundkostnad mobilkran (${crane.crane})`, amount: withMargin(crane.cost, config) });
-  // Tillägg för lyftradie: grundpriset gäller 10 m. Längre radie kan kräva en större kran än vikten ensam; mellanskillnaden
-  // mot den kran som valts på vikt läggs på (aldrig avdrag).
-  let radiusInfo: FreightCalculationResult["radiusInfo"] = null;
-  const liftRadius = input.liftRadiusM ?? BASE_LIFT_RADIUS_M;
-  if (crane && liftRadius > BASE_LIFT_RADIUS_M) {
-    const lookup = lookupCrane(config.craneChart ?? DEFAULT_CRANE_CHART, craneWeight / 1000, liftRadius);
-    if (lookup.craneTons === null) {
-      radiusInfo = { neededCraneTons: 0, extraCraneLabel: null, warning: lookup.warning ?? "Lyftradien ingår inte i krankalkylatorn. Bedöm kran och pris manuellt." };
-    } else {
-      const sorted = [...config.cranes].sort((a, b) => parseInt(a.crane) - parseInt(b.crane));
-      const needed = sorted.find((row) => parseInt(row.crane) >= lookup.craneTons!) ?? sorted[sorted.length - 1];
-      if (needed && needed.cost > crane.cost) {
-        lines.push({ label: `Tillägg lyftradie ${liftRadius} m (${needed.crane} i stället för ${crane.crane})`, amount: withMargin(needed.cost - crane.cost, config) });
-        radiusInfo = { neededCraneTons: lookup.craneTons, extraCraneLabel: needed.crane, warning: null };
-      } else {
-        radiusInfo = { neededCraneTons: lookup.craneTons, extraCraneLabel: null, warning: null };
-      }
-    }
-  }
-  const zone = input.zoneId ? config.zones.find((candidate) => candidate.id === input.zoneId) ?? null : null;
-  let zoneWarning: string | null = null;
-  if (zone) {
-    if (zone.cost === null) zoneWarning = `Pris för ${zone.country}, ${zone.name} är inte inlagt ännu – fyll i det under Inställningar → Räknesnurra.`;
-    else if (zone.cost > 0) lines.push({ label: `Leverans ${zone.country}, ${zone.name}`, amount: zone.cost });
-  }
-  if (input.establishmentNorth && crane) lines.push({ label: "Etableringskostnad mobilkran", amount: withMargin(crane.establishmentNorthCost, config) });
-
+  const total = scenario?.total ?? 0;
+  const costTotal = scenario?.costTotal ?? 0;
+  const zoneIssue = scenario?.issues.find((issue) => issue.code === "zone-price-missing" || issue.code === "zone-unknown");
   return {
     selectedCategory,
     vehicleCandidates,
-    warning: selectedCategory ? null : "Angiven vikt eller mått överskrider tillåtna värden. Kontakta JK Projektlogistik AB.",
+    warning,
     categoryOverrideWarning,
-    requirements: { followVehicle, vtl, cityVtlMobileCrane: input.cityVtlMobileCrane, permit, routeCheck },
-    crane,
-    lines,
-    zone,
-    zoneWarning,
-    radiusInfo,
-    total: lines.reduce((sum, line) => sum + line.amount, 0),
+    requirements: scenario?.requirements ?? { followVehicle: false, vtl: false, cityVtlMobileCrane: false, permit: false, routeCheck: false },
+    crane: scenario?.crane ?? null,
+    lines: scenario?.lines ?? [],
+    zone: scenario?.zone ?? null,
+    zoneWarning: zoneIssue?.message ?? null,
+    radiusInfo: scenario?.radiusInfo ?? null,
+    effectiveCrane: scenario?.effectiveCrane ?? null,
+    issues,
+    complete: !issues.some((issue) => issue.severity === "error"),
+    total,
+    costTotal,
+    profit: total - costTotal,
+    marginPercent: total > 0 ? ((total - costTotal) / total) * 100 : null,
   };
 }
