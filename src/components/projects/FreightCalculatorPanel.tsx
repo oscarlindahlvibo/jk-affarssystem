@@ -545,7 +545,9 @@ export function FreightCalculatorPanel({
             {status && <p className={`text-xs ${status.kind === "ok" ? "text-green-700" : "text-red-600"}`}>{status.text}</p>}
           </div>
 
-          <SavedCalculations
+          {/* I ett projekt är den uppdaterade beräkningen den som gäller (offertunderlag, pris, prisspecifikation). Spara och dela finns i den fristående räknesnurran. */}
+          {!project && (
+            <SavedCalculations
             project={project}
             form={form}
             input={input}
@@ -556,6 +558,7 @@ export function FreightCalculatorPanel({
               setStatus({ kind: "ok", text: `Öppnade "${calc.name}".` });
             }}
           />
+          )}
         </aside>
       </div>
     </div>
